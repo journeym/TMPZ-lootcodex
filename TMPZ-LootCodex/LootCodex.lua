@@ -22,6 +22,7 @@ local TABS = {
     { key = "sets", label = "Sets", classes = { "Armor", "Weapon" } },
     { key = "quest", label = "Quest Items", classes = { "Quest", "Key" } },
     { key = "other", label = "Other", other = true },
+    { key = "finds", label = "New Finds" },
     { key = "wish", label = "Wishlist" },
     { key = "recent", label = "Recent" },
 }
@@ -30,12 +31,13 @@ local TABS = {
 local LAYOUT = {
     all = { "search", "category", "type", "slot", "quality", "stat", "source", "sort", "level" },
     gear = { "search", "type", "slot", "usable", "quality", "stat", "source", "sort", "level" },
-    dung = { "dungeon", "boss", "search", "usable", "quality", "sort" },
+    dung = { "dungeon", "boss", "dquests", "search", "usable", "quality", "sort" },
     sets = { "setback", "search", "type", "usable", "level" },
     wish = { "search", "wishmap", "sort" },
     recent = { "search", "recentclear" },
-    cons = { "search", "type", "quality", "source", "sort", "level" },
-    prof = { "professions", "view", "canlearn", "search", "sort" },
+    finds = { "findsnote", "search", "newonly", "category", "quality", "sort" },
+    cons = { "search", "type", "mylevel", "quality", "source", "sort", "level" },
+    prof = { "professions", "view", "canlearn", "hideknown", "search", "sort" },
     quest = { "search", "quality", "source", "sort", "level" },
     other = { "search", "category", "type", "quality", "source", "sort", "level" },
 }
@@ -84,6 +86,8 @@ local SHORT = { sp = "SP", heal = "Heal", sdmg = "SDmg", mp5 = "Mp5", int = "Int
     def = "Def", dps = "DPS" }
 
 local QUALITIES = { "Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Artifact" }
+-- the Quality picker: 0-6 = exactly that rarity, OR_BETTER + q = that rarity or better
+local OR_BETTER = 10
 
 local SORTS = {
     { "ilvl", "Item level" }, { "req", "Required level" }, { "name", "Name" }, { "quality", "Quality" },
@@ -91,6 +95,8 @@ local SORTS = {
 }
 local DUNG_SORTS = { { "boss", "Boss" }, { "chance", "Drop chance" }, { "ilvl", "Item level" },
     { "upgrade", "Upgrade for me" } }
+local FINDS_SORTS = { { "first", "Newest first" }, { "count", "Times looted" }, { "ilvl", "Item level" },
+    { "name", "Name" }, { "quality", "Quality" } }
 local PROF_SORTS = { { "skill", "Skill" }, { "name", "Name" }, { "quality", "Quality" }, { "ilvl", "Item level" } }
 
 local SOURCES = {
@@ -99,7 +105,7 @@ local SOURCES = {
     { "event", "World events" }, { "pvp", "PvP rewards" }, { "none", "No known source" },
 }
 
-local DEFAULTS = { tooltip = true, record = true, share = true, tab = "gear", prof = "Blacksmithing",
+local DEFAULTS = { tooltip = true, killOdds = true, record = true, share = true, tab = "gear", prof = "Blacksmithing",
     unitTooltip = true, unitHideGrey = true, unitShift = false, unitLines = 6,
     mapPins = true, upgrades = true, upgradeSpec = "auto", questBest = true, wishAlerts = true,
     wishMobAlerts = true, wishMobSound = true, itemTooltip = true, versionNotice = true,
@@ -126,6 +132,7 @@ local craftInfo = {}     -- prof -> { item = {profession, learn, recipe, reagent
 local recipes = {}       -- prof -> { item = skill rank or 0 }
 local materials = {}     -- prof -> { item = number of recipes using it }
 local reagentsOf = {}    -- prof -> { item = "id:n,..." }
+local recipeMakes = {}   -- recipe item -> the item its craft makes (from craftInfo's recipe column)
 local dungeons = {}      -- instance -> { boss -> { item = chance } }
 local fromPfQuest = {}   -- instances filled from pfQuest because AtlasLoot has none
 local CLASSIC_EXTRA = { ["Molten Core"] = true, ["Blackwing Lair"] = true, ["Onyxia's Lair"] = true,
@@ -199,6 +206,7 @@ local function BuildIndexes()
                 crafted[p][item] = rank
                 craftInfo[p][item] = c
                 reagentsOf[p][item] = c[4]
+                if (c[3] or 0) > 0 then recipeMakes[c[3]] = item end
                 for rid in c[4]:gmatch("(%d+):%d+") do
                     rid = tonumber(rid)
                     if D[rid] then materials[p][rid] = (materials[p][rid] or 0) + 1 end
@@ -334,10 +342,11 @@ end
 LC.EnsureData = EnsureData
 
 -- an item learned in game (Learn.lua): browsable straight away
-function LC.AddLearnedItem(id, rec)
-    if not D or D[id] then return end
+-- replace = true: a saved copy the update check found changed, which wins over the database's
+function LC.AddLearnedItem(id, rec, replace)
+    if not D or (D[id] and not replace) then return end
+    if not D[id] then allIds[#allIds + 1] = id end
     D[id] = rec
-    allIds[#allIds + 1] = id
     lname[id] = rec[NAME]:lower()
 end
 
@@ -525,6 +534,12 @@ local function TabIds()
         local set = {}
         for id in pairs(LC.Wishlist()) do if D[id] then set[id] = true end end
         return set
+    elseif tab.key == "finds" then
+        local set = {}
+        for id, f in pairs(LC.Discoveries and LC.Discoveries() or {}) do
+            if D[id] and (not filters.newOnly or f.newItem) then set[id] = true; tabExtra[id] = f end
+        end
+        return set
     elseif tab.key == "recent" then
         local set = {}
         for i, id in ipairs(LC.Recent()) do
@@ -584,6 +599,85 @@ local function SkillText(n, prefix)
     return (n <= have and "|cff40ff40" or "|cffff4040") .. s .. "|r"
 end
 
+-- Recipes this character knows. The game only lists them in the open profession window, so each time
+-- one opens (or changes) its recipes are added here, per character: names (lower case) and the items
+-- they make. Nothing is ever removed (recipes aren't unlearned), so a window with "Have Materials" or a
+-- collapsed header only adds what it shows; the rest comes from the next full look. A linked profession
+-- (someone else's, from chat) is never read. seen[profession] = that window has been opened once.
+local knownStore
+local function Known()
+    if not knownStore then
+        LootCodexDB.known = LootCodexDB.known or {}
+        local who = (GetRealmName() or "") .. "-" .. (UnitName("player") or "")
+        knownStore = LootCodexDB.known[who] or { items = {}, names = {}, seen = {} }
+        LootCodexDB.known[who] = knownStore
+    end
+    return knownStore
+end
+
+local function NoteKnownName(name)
+    name = name and (name:match("%[(.-)%]") or name)    -- the chat message may carry a link
+    if not name or name == "" then return false end
+    local s, lname = Known(), name:lower()
+    if s.names[lname] then return false end
+    s.names[lname] = true
+    return true
+end
+
+-- crafted view: you know the craft that makes this item
+local function KnowsCraft(item)
+    local s = Known()
+    if s.items[item] then return true end
+    local r = D and D[item]
+    return r and s.names[r[NAME]:lower()] and true or false
+end
+-- recipes view: you know what this recipe item teaches ("Plans: Rough Bronze Boots")
+local function KnowsRecipeItem(id)
+    local s = Known()
+    local r = D and D[id]
+    local taught = r and r[NAME]:match(":%s*(.+)$")
+    if taught and s.names[taught:lower()] then return true end
+    return recipeMakes[id] and s.items[recipeMakes[id]] and true or false
+end
+LC.KnowsCraft, LC.KnowsRecipeItem = KnowsCraft, KnowsRecipeItem
+
+local function ScanTradeSkill()
+    if not LootCodexDB or (IsTradeSkillLinked and IsTradeSkillLinked()) then return end
+    local line = GetTradeSkillLine()
+    if not line or line == "UNKNOWN" then return end
+    if line == "Smelting" then line = "Mining" end
+    local s, added = Known(), false
+    for i = 1, GetNumTradeSkills() do
+        local name, kind = GetTradeSkillInfo(i)
+        if name and kind ~= "header" and kind ~= "subheader" then
+            if NoteKnownName(name) then added = true end
+            local link = GetTradeSkillItemLink(i)
+            local id = link and tonumber(link:match("item:(%d+)"))
+            if id and not s.items[id] then s.items[id] = true; added = true end
+        end
+    end
+    local first = not s.seen[line]
+    s.seen[line] = true
+    if (added or first) and LC.RefreshIfOpen then LC.RefreshIfOpen() end
+end
+
+-- "You have learned how to create a new item: %s." as a pattern (learning with the window closed)
+local LEARN_PATTERN = ERR_LEARN_RECIPE_S and ("^" .. ERR_LEARN_RECIPE_S
+    :gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%s", "(.+)") .. "$")
+
+local knownEvents = CreateFrame("Frame")
+knownEvents:RegisterEvent("TRADE_SKILL_SHOW")
+knownEvents:RegisterEvent("TRADE_SKILL_UPDATE")
+knownEvents:RegisterEvent("CHAT_MSG_SYSTEM")
+knownEvents:SetScript("OnEvent", function(_, event, msg)
+    if event == "CHAT_MSG_SYSTEM" then
+        local name = LEARN_PATTERN and msg and msg:match(LEARN_PATTERN)
+        if name and LootCodexDB and NoteKnownName(name) and LC.RefreshIfOpen then LC.RefreshIfOpen() end
+    else
+        ScanTradeSkill()
+    end
+end)
+
 ------------------------------------------------------------------------
 -- filtering
 ------------------------------------------------------------------------
@@ -603,6 +697,12 @@ local function Matches(id, r, words)
             local have = MySkill(LootCodexDB.prof)
             if not have or (profSet[id] or 0) > have then return false end
         end
+        -- "Hide recipes I already know" (see Known)
+        if f.hideKnown then
+            local view = f.view or "crafted"
+            if view == "crafted" and KnowsCraft(id) then return false end
+            if view == "recipes" and KnowsRecipeItem(id) then return false end
+        end
     elseif idSet then
         if not idSet[id] then return false end
     elseif tabClasses[tab.key] and not tabClasses[tab.key][r[CLASS]] then
@@ -612,7 +712,14 @@ local function Matches(id, r, words)
     if f.class and r[CLASS] ~= f.class then return false end
     if f.subclass and r[SUBCLASS] ~= f.subclass then return false end
     if slotSet and not slotSet[r[SLOT]] then return false end
-    if f.quality and r[QUALITY] < f.quality then return false end
+    if f.quality then
+        if f.quality >= OR_BETTER then
+            if r[QUALITY] < f.quality - OR_BETTER then return false end
+        elseif r[QUALITY] ~= f.quality then
+            return false                                         -- exact rarity (user, 2026-11-27)
+        end
+    end
+    if f.myLevel and EffReq(r) > (UnitLevel("player") or 80) then return false end
     if f.minReq and EffReq(r) < f.minReq then return false end
     if f.maxReq and EffReq(r) > f.maxReq then return false end
     if f.stat and not (r[STATS][f.stat] and r[STATS][f.stat] > 0) then return false end
@@ -653,6 +760,7 @@ end
 
 local function Sorter()
     local by, stat = filters.sort, filters.stat
+    if tab.key == "finds" and not by then by = "first" end
     if by == "stat" and not stat then by = "ilvl" end
     local skills = profSet
     if by == "skill" and filters.view == "materials" then by = "uses" end
@@ -668,6 +776,10 @@ local function Sorter()
         elseif by == "boss" and tabExtra[a] and tabExtra[b] then
             if tabExtra[a][1] ~= tabExtra[b][1] then return tabExtra[a][1] < tabExtra[b][1] end
             if tabExtra[a][2] ~= tabExtra[b][2] then return tabExtra[a][2] > tabExtra[b][2] end
+        elseif by == "first" and tabExtra[a] and tabExtra[b] then
+            if tabExtra[a].first ~= tabExtra[b].first then return tabExtra[a].first > tabExtra[b].first end
+        elseif by == "count" and tabExtra[a] and tabExtra[b] then
+            if tabExtra[a].count ~= tabExtra[b].count then return tabExtra[a].count > tabExtra[b].count end
         elseif by == "chance" and tabExtra[a] and tabExtra[b] then
             if tabExtra[a][2] ~= tabExtra[b][2] then return tabExtra[a][2] > tabExtra[b][2] end
         elseif by == "name" then
@@ -806,7 +918,7 @@ local function ClassOptions()
     local opts = {}
     local allowed = tabClasses[tab.key]
     for i, name in ipairs(enum.class) do
-        if not allowed or allowed[i] then opts[#opts + 1] = { i, name } end
+        if type(name) == "string" and (not allowed or allowed[i]) then opts[#opts + 1] = { i, name } end
     end
     table.sort(opts, function(a, b) return a[2] < b[2] end)
     return opts
@@ -817,7 +929,7 @@ local function SubclassOptions()
     local allowed = tabClasses[tab.key]
     for _, id in ipairs(allIds) do
         local r = D[id]
-        if r[SUBCLASS] > 0 and not seen[r[SUBCLASS]] and (not allowed or allowed[r[CLASS]])
+        if type(r) == "table" and type(r[SUBCLASS]) == "number" and r[SUBCLASS] > 0 and enum.subclass[r[SUBCLASS]] and not seen[r[SUBCLASS]] and (not allowed or allowed[r[CLASS]])
             and (not filters.class or r[CLASS] == filters.class) then
             seen[r[SUBCLASS]] = true
             opts[#opts + 1] = { r[SUBCLASS], enum.subclass[r[SUBCLASS]] }
@@ -845,7 +957,11 @@ local function QualityOptions()
     local opts = {}
     for q = 0, #QUALITIES - 1 do
         local c = ITEM_QUALITY_COLORS[q]
-        opts[#opts + 1] = { q, (c and c.hex or "") .. QUALITIES[q + 1] .. "|r or better" }
+        opts[#opts + 1] = { q, (c and c.hex or "") .. QUALITIES[q + 1] .. "|r" }
+    end
+    for q = 2, 4 do
+        local c = ITEM_QUALITY_COLORS[q]
+        opts[#opts + 1] = { OR_BETTER + q, (c and c.hex or "") .. QUALITIES[q + 1] .. "|r or better" }
     end
     return opts
 end
@@ -893,6 +1009,7 @@ end
 local function SortList()
     if tab.key == "prof" then return PROF_SORTS end
     if tab.key == "dung" then return DUNG_SORTS end
+    if tab.key == "finds" then return FINDS_SORTS end
     return SORTS
 end
 
@@ -903,16 +1020,19 @@ end
 local function PickerText(b)
     local v = filters[b.key]
     if b.key == "sort" then
-        return "Sort: " .. (LabelOf(SortList(), v) or "Item level")
+        return "Sort: " .. (LabelOf(SortList(), v or (tab.key == "finds" and "first")) or "Item level")
     end
     if b.key == "view" then
         return LabelOf(ViewOptions(), v or "crafted") or "Crafted items"
     end
     if v == nil then return b.empty end
-    if b.key == "class" then return enum.class[v] end
-    if b.key == "subclass" then return enum.subclass[v] end
+    if b.key == "class" then return enum.class[v] or b.empty end
+    if b.key == "subclass" then return enum.subclass[v] or b.empty end
     if b.key == "slot" then return SLOTS[v] and SLOTS[v][1] or b.empty end
-    if b.key == "quality" then return QUALITIES[v + 1] .. " or better" end
+    if b.key == "quality" then
+        if v >= OR_BETTER then return (QUALITIES[v - OR_BETTER + 1] or "?") .. " or better" end
+        return QUALITIES[v + 1]
+    end
     if b.key == "stat" then return STAT_LABEL[v] end
     if b.key == "source" then return LabelOf(SOURCES, v) end
     if b.key == "boss" and not filters.dungeon then return "Pick a dungeon first" end
@@ -961,7 +1081,8 @@ local function Details(id, r)
     local info, right
     local lvl = (r[REQ] > 0 and ("Req " .. r[REQ] .. "   ") or "") .. "iLvl " .. r[ILVL]
     if LootCodexDB.upgrades and r[SLOT] > 0 and LC.UpgradeDelta then
-        local up = LC.UpgradeText(LC.UpgradeDelta(id))
+        local delta, current = LC.UpgradeDelta(id)
+        local up = LC.UpgradeText(delta, current)
         if up then lvl = up .. "   " .. lvl end
     end
     if LC.IsWished(id) then lvl = LC.STAR .. " " .. lvl end
@@ -970,6 +1091,19 @@ local function Details(id, r)
         local s = Summary(r)
         info = (x and ("|cffffd100" .. x[1] .. "|r" .. (x[2] > 0 and string.format("  %.1f%%", x[2]) or "")) or "")
             .. (s ~= "" and ("   |cffaaaaaa" .. s .. "|r") or "")
+        return info, lvl
+    elseif tab.key == "finds" then
+        local f = tabExtra[id]
+        if f then
+            local rate = f.kills and f.kills > 0 and string.format("  %d in %d kills", f.best or 0, f.kills) or ""
+            info = (f.newItem and "|cffff9933new item|r  " or "|cff66ccffnew source|r  ")
+                .. "|cffffd100" .. (f.mob or "?") .. "|r" .. (f.zone and ("  |cffaaaaaa" .. f.zone .. "|r") or "")
+                .. rate .. (f.mobs > 1 and string.format("  |cffaaaaaa(+%d more)|r", f.mobs - 1) or "")
+            local s = time() - (f.first or time())
+            local ago = s < 3600 and "this hour" or s < 86400 and (math.floor(s / 3600) .. " h ago")
+                or (math.floor(s / 86400) .. " d ago")
+            lvl = "|cff888888" .. (f.by and ("by " .. f.by .. ", ") or "by you, ") .. ago .. "|r   " .. lvl
+        end
         return info, lvl
     elseif tab.key == "wish" then
         local src = LC.GetSources(id)
@@ -1118,7 +1252,14 @@ UpdateList = function()
         if st then what = st.name else noun = #results == 1 and "set" or "sets" end
     end
     countText:SetText(string.format("%s  |cffaaaaaa%d %s|r", what, #results, noun))
-    if tab.key == "prof" and filters.canLearn and (filters.view or "crafted") ~= "materials"
+    if tab.key == "finds" and not (LC.Discoveries and LC.Discoveries()) then
+        helpText:SetText("New Finds needs pfQuest-wotlk + pfQuest-epoch: without them nothing can be called new")
+        return
+    end
+    if tab.key == "prof" and filters.hideKnown and (filters.view or "crafted") ~= "materials"
+        and MySkill(LootCodexDB.prof) and not Known().seen[LootCodexDB.prof] then
+        helpText:SetText("Open your " .. LootCodexDB.prof .. " window once so the recipes you know can be hidden")
+    elseif tab.key == "prof" and filters.canLearn and (filters.view or "crafted") ~= "materials"
         and not MySkill(LootCodexDB.prof) then
         helpText:SetText("This character doesn't have " .. LootCodexDB.prof .. ": untick \"Only what I can learn\" to see it all")
     elseif tab.key == "prof" and (filters.view or "crafted") == "crafted" then
@@ -1183,6 +1324,7 @@ local function MakeRow(parent, i)
         if button == "RightButton" then
             local id = self.id
             local opts = { { "wish", LC.IsWished(id) and "Remove from wishlist" or (LC.STAR .. " Add to wishlist") } }
+            if LC.ShowFarm then opts[#opts + 1] = { "farm", "Where to farm this" } end
             if LC.CanShowOnMap() then
                 opts[#opts + 1] = { "map", "Track on map" }
                 opts[#opts + 1] = { "clear", "Stop tracking everything" }
@@ -1190,6 +1332,7 @@ local function MakeRow(parent, i)
             opts[#opts + 1] = { "link", "Link in chat" }
             ShowMenu(self, opts, function(v)
                 if v == "wish" then LC.ToggleWish(id)
+                elseif v == "farm" then LC.ShowFarm(id)
                 elseif v == "map" then LC.ShowItemOnMap(id, true)
                 elseif v == "clear" then LC.ClearMapPins()
                 elseif v == "link" and not ChatEdit_InsertLink(link) then ChatFrame_OpenChat(link) end
@@ -1243,7 +1386,15 @@ local function Picker(key, label, getOptions, emptyText, noEmpty)
     b:SetScript("OnClick", function(self)
         if menu and menu:IsShown() then HideMenu() return end
         local opts = self.noEmpty and {} or { { false, self.empty } }
-        for _, o in ipairs(self.getOptions()) do opts[#opts + 1] = o end
+        -- one bad record must not stop the menu opening with no word why (the Type menu, 2026-11-27)
+        local ok, got = pcall(self.getOptions)
+        if not ok then
+            Print("couldn't build the " .. label .. " list: " .. tostring(got))
+            got = {}
+        end
+        for _, o in ipairs(got) do
+            if type(o) == "table" and type(o[2]) == "string" then opts[#opts + 1] = o end
+        end
         ShowMenu(self, opts, function(value)
             filters[self.key] = value or nil
             if self.key == "class" then filters.subclass = nil end
@@ -1303,6 +1454,7 @@ local function Layout()
     end
     for _, t in ipairs(tabButtons) do t:SetSelected(t.key == tab.key) end
     for _, p in ipairs(profButtons) do p:SetSelected(p.prof == LootCodexDB.prof) end
+    if tab.key ~= "dung" and LC.HideDungeonQuests then LC.HideDungeonQuests() end
 end
 LC.Layout = Layout
 
@@ -1318,15 +1470,26 @@ function LC.SyncControls()
     controls.reborn:SetChecked(LootCodexDB.rebornOnly)
     controls.hidden:SetChecked(LootCodexDB.showHidden)
     controls.usable:SetChecked(filters.usable)
+    controls.myLevel:SetChecked(filters.myLevel)
+    controls.newOnly:SetChecked(filters.newOnly)
     controls.canLearn:SetChecked(filters.canLearn)
     if tab and tab.key == "prof" then
         local have = MySkill(LootCodexDB.prof)
         controls.canLearn.label:SetText("Only what I can learn " ..
             (have and ("|cff40ff40(" .. have .. ")|r") or "|cff888888(not learned)|r"))
         if (filters.view or "crafted") == "materials" then controls.canLearn:Disable() else controls.canLearn:Enable() end
+        if (filters.view or "crafted") == "materials" then controls.hideKnown:Disable() else controls.hideKnown:Enable() end
     end
+    controls.hideKnown:SetChecked(filters.hideKnown)
     controls.upgradesOnly:SetChecked(filters.upgradesOnly)
     if LootCodexDB.upgrades then controls.upgradesOnly:Show() else controls.upgradesOnly:Hide() end
+    if controls.dquests and LC.DungeonQuestCount then
+        local n = filters.dungeon and LC.DungeonQuestCount(filters.dungeon) or 0
+        controls.dquests:SetText(filters.dungeon and string.format("Quests for this dungeon (%d)", n)
+            or "Quests: pick a dungeon")
+        if filters.dungeon then controls.dquests:Enable() else controls.dquests:Disable() end
+        if tab and tab.key == "dung" then LC.DungeonQuestsFor(filters.dungeon) end
+    end
     for _, a in ipairs({ controls.bossPrev, controls.bossNext }) do
         if filters.dungeon then a:Enable() else a:Disable() end
     end
@@ -1542,10 +1705,30 @@ local function Build()
         controls[dir < 0 and "bossPrev" or "bossNext"] = a
     end
 
+    -- Dungeons tab: the quests that belong to the picked dungeon, in a panel beside the window
+    local qblk = Block("dquests", 24)
+    controls.dquests = CreateFrame("Button", nil, qblk, "UIPanelButtonTemplate")
+    controls.dquests:SetSize(194, 22)
+    controls.dquests:SetPoint("TOPLEFT")
+    controls.dquests:SetText("Quests: pick a dungeon")
+    controls.dquests:SetScript("OnClick", function()
+        if LC.ToggleDungeonQuests then LC.ToggleDungeonQuests(filters.dungeon) end
+    end)
+
     -- Professions tab: only recipes this character's skill level lets them learn
     local cblk = Block("canlearn", 24)
     controls.canLearn = Check(cblk, "Only what I can learn", function(v) filters.canLearn = v or nil; Refresh() end)
     controls.canLearn:SetPoint("TOPLEFT", -2, 0)
+
+    -- Professions tab: hide what this character already knows (read from its profession windows)
+    local kblk = Block("hideknown", 24)
+    controls.hideKnown = Check(kblk, "Hide recipes I already know", function(v) filters.hideKnown = v or nil; Refresh() end)
+    controls.hideKnown:SetPoint("TOPLEFT", -2, 0)
+
+    -- Consumables tab: hide food, potions... your level is still too low for
+    local mblk = Block("mylevel", 24)
+    controls.myLevel = Check(mblk, "Only what I can use at my level", function(v) filters.myLevel = v or nil; Refresh() end)
+    controls.myLevel:SetPoint("TOPLEFT", -2, 0)
 
     local ublk = Block("usable", 44)
     controls.usable = Check(ublk, "Usable by my class", function(v) filters.usable = v or nil; Refresh() end)
@@ -1574,6 +1757,18 @@ local function Build()
     wnote:SetWidth(192)
     wnote:SetJustifyH("LEFT")
     wnote:SetText("Right-click any item in another tab to add it.")
+
+    -- New Finds tab
+    local fblk = Block("findsnote", 64)
+    local fnote = fblk:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    fnote:SetPoint("TOPLEFT", 2, 0)
+    fnote:SetWidth(192)
+    fnote:SetJustifyH("LEFT")
+    fnote:SetText("Drops you or your guild looted that pfQuest and AtlasLoot don't list for that creature:"
+        .. " Epoch's own loot. |cffff9933New item|r = no database knows the item at all.")
+    local nblk = Block("newonly", 24)
+    controls.newOnly = Check(nblk, "Only items no database knows", function(v) filters.newOnly = v or nil; Refresh() end)
+    controls.newOnly:SetPoint("TOPLEFT", -2, 0)
 
     local rblk = Block("recentclear", 62)
     local rclear = CreateFrame("Button", nil, rblk, "UIPanelButtonTemplate")
@@ -1777,6 +1972,8 @@ SlashCmdList.LOOTCODEX = function(msg)
         Print("/codex record  learning on/off")
         Print("/codex share  sharing with guild/group on/off   /codex minimap  minimap button on/off")
         Print("/codex forget  drop everything others shared   /codex ignore <name>  drop and block one player")
+        Print("/codex resync  ask your guild again for everything it has found")
+        Print("/codex farm <item link or name>  where to farm an item, best place first")
         Print("/codex boss  add your target to its dungeon's boss list, or take it off again")
         Print("/codex wishcheck  does your target drop anything on your wishlist?   /codex mobalerts  those alerts on/off")
         Print("/codex alerts sound|text|chat|off  how wishlist alerts show: on screen + sound, on screen silently, chat only, or not at all")
@@ -1855,6 +2052,33 @@ SlashCmdList.LOOTCODEX = function(msg)
     if msg == "share" then
         LootCodexDB.share = not LootCodexDB.share
         Print("sharing with guild and group members " .. (LootCodexDB.share and "on." or "off."))
+        return
+    end
+    local farm = raw:match("^[Ff][Aa][Rr][Mm]%s+(.+)$")
+    if farm then
+        if not EnsureData() then return end
+        local id = tonumber(farm:match("item:(%d+)")) or tonumber(farm)
+        if not id then
+            local want = farm:lower():gsub("^%s+", ""):gsub("%s+$", "")
+            for _, i in ipairs(allIds) do
+                if lname[i] == want then id = i break end
+            end
+            if not id then
+                for _, i in ipairs(allIds) do
+                    if lname[i]:find(want, 1, true) then id = i break end
+                end
+            end
+        end
+        if id and D[id] then LC.ShowFarm(id) else Print("no item called \"" .. farm .. "\".") end
+        return
+    end
+    if msg == "resync" then
+        if not (LootCodexDB.share ~= false) then Print("sharing is off (/codex share).") return end
+        if LC.Resync and LC.Resync() then
+            Print("asking your guild for everything it has found. It arrives over the next while.")
+        else
+            Print("you need to be in a guild to resync.")
+        end
         return
     end
     if msg == "forget" then

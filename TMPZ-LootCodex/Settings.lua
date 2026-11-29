@@ -188,9 +188,17 @@ local itemBox = Check(tips, "Add TMPZ-LootCodex lines to item tooltips",
     "itemTooltip")
 local srcBox = Check(tips, "Show where items come from", "Drops, crafting, quests, vendors and bosses under every item tooltip.",
     "tooltip", { indent = 24 })
-local function UpdateItemOptions() Enable(srcBox, itemBox:GetChecked() and true or false) end
+local oddsBox = Check(tips, "Kills until likely", "For drops: kills needed on average and for 90% odds, and how your kills have gone.",
+    "killOdds", { indent = 24 })
+local function UpdateItemOptions()
+    Enable(srcBox, itemBox:GetChecked() and true or false)
+    Enable(oddsBox, itemBox:GetChecked() and true or false)
+end
 itemBox:HookScript("OnClick", UpdateItemOptions)
-tips.onShow[#tips.onShow + 1] = function() Enable(srcBox, LootCodexDB.itemTooltip and true or false) end
+tips.onShow[#tips.onShow + 1] = function()
+    Enable(srcBox, LootCodexDB.itemTooltip and true or false)
+    Enable(oddsBox, LootCodexDB.itemTooltip and true or false)
+end
 
 Heading(tips, "Creature tooltips")
 local unitBox = Check(tips, "Show what creatures drop", "Hover a mob to see its loot, best chance first.", "unitTooltip")

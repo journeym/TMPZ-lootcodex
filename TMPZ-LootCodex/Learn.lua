@@ -48,12 +48,67 @@ local scan = CreateFrame("GameTooltip", "LootCodexLearnTip", nil, "GameTooltipTe
 
 local function Log() return LootCodexLog end
 
+-- Learned items are saved with their class, subclass and slot as NAMES (LootCodexLog.items), and
+-- turned into this session's list positions when loaded. Saving positions broke whenever a name had
+-- been added to the list at runtime: the list isn't saved, so after /reload the position pointed at
+-- nothing and the Type menu failed to open (2026-11-27).
+local KINDS = { [5] = "class", [6] = "subclass", [7] = "slot" }
+
 local function EnumIndex(kind, name)
     if not name or name == "" then return 0 end
     local list = LootCodexData.enum[kind]
     for i, v in ipairs(list) do if v == name then return i end end
     list[#list + 1] = name
     return #list
+end
+
+-- 3.3.5 reports many Epoch consumables as plain "Consumable" (or "Other"): work out the real type from
+-- the name and tooltip, so food, potions, elixirs... show under their own Type
+local CONSUMABLE_GUESS = {
+    { "Food & Drink", function(n, t) return t:find("while eating") or t:find("while drinking") end },
+    { "Flask", function(n) return n:find("^Flask of") end },
+    { "Elixir", function(n, t) return n:find("Elixir") or t:find("Battle Elixir") or t:find("Guardian Elixir") end },
+    { "Bandage", function(n, t) return n:find("Bandage") or t:find("First Aid") end },
+    { "Scroll", function(n) return n:find("^Scroll of") end },
+    { "Potion", function(n, t) return n:find("Potion") or n:find("Draught")
+        or (t:find("Use: Restores %d+ to %d+ ") and not t:find(" over %d+ sec")) end },
+}
+
+local function ConsumableType(class, subclass, name, text)
+    if class ~= "Consumable" or (subclass ~= "Consumable" and subclass ~= "Other" and subclass ~= "") then
+        return subclass
+    end
+    name, text = name or "", text or ""
+    for _, g in ipairs(CONSUMABLE_GUESS) do
+        if g[2](name, text) then return g[1] end
+    end
+    return "Other"
+end
+
+-- saved form (names) -> in-memory form (this session's list positions); old saves hold positions
+local function FromSaved(rec)
+    local enum = LootCodexData.enum
+    local r = {}
+    for i, v in pairs(rec) do r[i] = v end
+    for i, kind in pairs(KINDS) do
+        local v = rec[i]
+        if type(v) == "number" then v = v > 0 and enum[kind][v] or "" end   -- a dead position -> ""
+        r[i] = v
+    end
+    r[6] = ConsumableType(r[5], r[6], r[1], r[10])
+    for i, kind in pairs(KINDS) do r[i] = EnumIndex(kind, r[i]) end
+    return r
+end
+
+local function ToSaved(rec)
+    local enum = LootCodexData.enum
+    local s = {}
+    for i, v in pairs(rec) do s[i] = v end
+    for i, kind in pairs(KINDS) do
+        local v = rec[i]
+        if type(v) == "number" then s[i] = v > 0 and enum[kind][v] or "" end
+    end
+    return s
 end
 
 local function TooltipLines(tip)
@@ -98,16 +153,21 @@ local function Capture(id, link, text)
     local hidden = (req or 0) > 60 or (ilvl or 0) > 92
     for _, pat in ipairs(HIDE_NAME) do if lname:find(pat) then hidden = true end end
     if hidden then flags = flags + F_HIDDEN end
+    subclass = ConsumableType(class, subclass, name, text)
     return { name, quality or 1, ilvl or 0, req or 0, EnumIndex("class", class), EnumIndex("subclass", subclass),
         EnumIndex("slot", equipLoc), (texture or ""):match("([^\\]+)$") or "", stats, text, flags }
 end
 
-local function Store(id, rec, from)
+local function Save(id, rec)
     local log = Log()
     log.items = log.items or {}
     log.itemTimes = log.itemTimes or {}
-    log.items[id] = rec
+    log.items[id] = ToSaved(rec)
     log.itemTimes[id] = time()
+end
+
+local function Store(id, rec, from)
+    Save(id, rec)
     LC.AddLearnedItem(id, rec)
     if not from and LC.ShareLive then LC.ShareLive("N^" .. id) end
     if type(from) == "string" and LC.NoteShared then LC.NoteShared({ text = "New item: " .. rec[1] }, from) end
@@ -141,7 +201,17 @@ end
 -- adds saved items to the database when it loads (LootCodex.lua calls this)
 function LC.MergeLearnedItems()
     local log = Log()
-    for id, rec in pairs(log and log.items or {}) do LC.AddLearnedItem(id, rec) end
+    if not (log and log.items) then return end
+    for id, rec in pairs(log.items) do
+        local ok, r = pcall(FromSaved, rec)
+        if ok and type(r[1]) == "string" then
+            log.items[id] = ToSaved(r)              -- old saves move to names; harmless for new ones
+            -- the update check also saves items it found changed: those replace the database's copy
+            LC.AddLearnedItem(id, r, true)
+        else
+            log.items[id] = nil                     -- unreadable: forget it, a tooltip relearns it
+        end
+    end
 end
 
 function LC.LearnedItemTimes() return Log() and Log().itemTimes or {} end
@@ -312,10 +382,7 @@ local function Evaluate(e)
         if old and Changed(rec, old) then
             rec[11] = old[11]            -- keep the custom / hidden flags,
             rec[5], rec[6] = old[5], old[6]   -- and the worked-out types (the server says plain "Consumable")
-            local log = Log()
-            log.items = log.items or {}
-            log.itemTimes = log.itemTimes or {}
-            log.items[e.id], log.itemTimes[e.id] = rec, time()
+            Save(e.id, rec)
             LC.ReplaceItem(e.id, rec)
             check.changed = check.changed + 1
             if #check.names < 4 then check.names[#check.names + 1] = rec[1] end

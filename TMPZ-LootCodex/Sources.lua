@@ -95,7 +95,7 @@ function LC.GetSources(id)
             if not name then return end
             local u = pfDB.units.data[uid]
             local zone = u and MainZone(u.coords) or (S.unitzone and S.unitzone[uid])
-            add((kind or "U") .. uid, { kind = kind or "U", name = name, chance = chance,
+            add((kind or "U") .. uid, { kind = kind or "U", npc = uid, name = name, chance = chance,
                 zone = zone, lvl = u and u.lvl, rank = u and RANK[u.rnk] })
         end
         local function addObject(oid, chance)
@@ -309,6 +309,46 @@ local function Reagents(s)
     return "    " .. table.concat(parts, ", ")
 end
 
+-- "Kills until likely": for the best drop, how many kills it takes on average and for 90% odds, and
+-- how your own (and your guild's shared) kills of that creature have gone. Not shown when a vendor
+-- sells it or it's crafted: then farming isn't the way to get it.
+local function KillsFor(p, odds)                 -- kills for `odds` chance of at least one drop
+    if p >= 1 then return 1 end
+    return math.ceil(math.log(1 - odds) / math.log(1 - p))
+end
+
+local function KillOddsLines(tip, list)
+    if LootCodexDB and LootCodexDB.killOdds == false then return end
+    local best
+    for _, s in ipairs(list) do
+        if s.kind == "V" or s.kind == "C" then return end
+        if (s.kind == "U" or s.kind == "B" or s.kind == "L" or s.kind == "O") and s.chance and s.chance > 0
+            and s.chance < 100 and (not best or s.chance > best.chance) then
+            best = s
+        end
+    end
+    if not best then return end
+    local p = best.chance / 100
+    tip:AddLine(string.format("Odds: %s from %s - ~%d kills on average, %d for 90%%",
+        best.chance >= 1 and string.format("%.1f%%", best.chance) or string.format("%.2f%%", best.chance),
+        best.name, math.max(1, math.floor(1 / p + 0.5)), KillsFor(p, 0.9)), 0.6, 0.8, 1)
+    -- your kills of that creature: the learned record has them even when the item never dropped
+    local m = best.npc and LC.LearnedMob and LC.LearnedMob(best.npc)
+    local kills = m and m.kills or best.kills
+    local got = m and (m.items[tip.lcItem] or 0) or best.looted or 0
+    if kills and kills > 0 then
+        if got > 0 then
+            tip:AddLine(string.format("Your kills: %d, it dropped %d time%s", kills, got, got == 1 and "" or "s"),
+                0.6, 0.6, 0.6)
+        else
+            local lucky = 100 * (1 - (1 - p) ^ kills)
+            tip:AddLine(string.format("Your kills: %d, no drop yet (%d%% would have it by now)", kills,
+                math.floor(lucky + 0.5)), lucky >= 75 and 1 or 0.6, lucky >= 75 and 0.5 or 0.6, lucky >= 75 and 0.4 or 0.6)
+        end
+    end
+end
+LC.KillsFor = KillsFor
+
 -- Appends "Where to get it" lines to any tooltip. full = show more.
 -- Appends "Where to get it" lines to any tooltip. full = the longer list (the "more" key is held,
 -- or it's the pinned chat-link tooltip). A longer list than fits is scrollable: tip.lcScroll
@@ -362,6 +402,8 @@ function LC.AddSourceLines(tip, id, full)
             tip:AddLine(LC.MoreKeyName() .. " + mouse wheel to scroll", 0.6, 0.6, 0.6)
         end
     end
+    tip.lcItem = id
+    KillOddsLines(tip, list)
     if stock then
         tip:AddLine("* quest data from standard WoW; Epoch may differ", 0.5, 0.5, 0.5)
     end

@@ -341,6 +341,184 @@ function LC.ShowMobOnMap(npc, name, keep)
     ShowBest(MobPlaces(npc, name), name or "that creature")
 end
 
+------------------------------------------------------------------------
+-- where to farm an item: every mob (or object, or vendor) it comes from, scored for how fast you'd
+-- get it, best first (Farm.lua shows the list). Per source and zone:
+--   chance   your own kills' rate when you've looted it 5+ times, else pfQuest's / AtlasLoot's
+--   spawns   how many of it pfQuest knows in that zone (capped: past ~25 you can't kill them faster)
+--   level    mobs well above you are slow and dangerous, far below you give nothing else for the time
+--   elite / boss / dungeon: fewer of them, longer per kill, a run to get in
+-- score ~ expected drops per "unit of farming time", only good for ranking.
+------------------------------------------------------------------------
+local RANK_NAME = { ["1"] = "elite", ["2"] = "rare elite", ["3"] = "boss", ["4"] = "rare" }
+local RANK_MULT = { ["1"] = 0.45, ["2"] = 0.05, ["3"] = 0.15, ["4"] = 0.05 }
+
+local function LevelRange(lvl)
+    if type(lvl) == "number" then return lvl, lvl end
+    local a, b = tostring(lvl or ""):match("^(%d+)%-?(%d*)$")
+    a = tonumber(a)
+    return a, tonumber(b) or a
+end
+
+local function LevelMult(lo, hi)
+    local me = UnitLevel("player") or 60
+    if not lo then return 1 end
+    if lo == 0 then return 1 end                  -- pfQuest's "??" / unknown
+    if lo > me + 5 then return 0.1 end
+    if lo > me + 2 then return 0.5 end
+    if hi < me - 15 then return 0.9 end           -- trivial, but still fine to farm
+    return 1
+end
+
+-- pfQuest numbers a dungeon's floors N*10000 + its zone (Stratholme 2017 and 12017)
+local function ZoneName(zone)
+    local loc = pfDB and pfDB.zones and pfDB.zones.loc
+    if not loc or not zone then return nil end
+    return loc[zone] or (zone >= 10000 and loc[zone % 10000]) or nil
+end
+
+function LC.FarmSpots(id)
+    local spots, byKey = {}, {}
+    local function spot(key, s)
+        local old = byKey[key]
+        if old then
+            if s.chance > old.chance then old.chance = s.chance end
+            return old
+        end
+        byKey[key] = s
+        spots[#spots + 1] = s
+        return s
+    end
+    local learned = {}                            -- npc -> { count, kills } from this account + shared
+    for _, e in ipairs(LC.LearnedFor and LC.LearnedFor(id) or {}) do
+        if e.kind == "L" and e.npc then learned[e.npc] = e end
+    end
+    local unitzone = LootCodexSources and LootCodexSources.unitzone or {}
+    local hasPf = pfDB and pfDB.units and pfDB.units.data and pfDB.items and pfDB.items.data
+    local units = hasPf and pfDB.units.data or {}
+    local function addUnit(uid, chance, how)
+        local u = units[uid]
+        local l = learned[uid]
+        local seen
+        if l and l.kills >= 5 then chance, seen = 100 * l.count / l.kills, true end
+        local lo, hi = LevelRange(u and u.lvl)
+        local rank = u and u.rnk
+        local base = { uid = uid, who = UnitName_(uid), chance = chance, lo = lo, hi = hi, rank = rank,
+            seen = seen, kind = how or "mob" }
+        local per = {}
+        for _, c in pairs(u and u.coords or {}) do
+            if c[3] then per[c[3]] = (per[c[3]] or 0) + 1 end
+        end
+        if next(per) then
+            for zone, n in pairs(per) do
+                local s = spot("u" .. uid .. ":" .. zone, setmetatable({ zone = zone, spawns = n }, { __index = base }))
+                s.zoneName = ZoneName(zone)
+                if s.zoneName and ENTRANCES[s.zoneName] then s.dungeon = s.zoneName end
+            end
+        elseif unitzone[uid] then
+            local s = spot("u" .. uid, setmetatable({ dungeon = unitzone[uid], spawns = 1 }, { __index = base }))
+            s.zoneName = unitzone[uid]
+        end
+    end
+    if hasPf then
+        local item = pfDB.items.data[id]
+        if item then
+            for uid, chance in pairs(item.U or {}) do addUnit(uid, chance) end
+            for ref, chance in pairs(item.R or {}) do
+                local r = pfDB.refloot and pfDB.refloot.data[ref]
+                for uid in pairs(r and r.U or {}) do addUnit(uid, chance) end
+            end
+            local objects = pfDB.objects and pfDB.objects.data or {}
+            for oid, chance in pairs(item.O or {}) do
+                local per = {}
+                for _, c in pairs(objects[oid] and objects[oid].coords or {}) do
+                    if c[3] then per[c[3]] = (per[c[3]] or 0) + 1 end
+                end
+                for zone, n in pairs(per) do
+                    spot("o" .. oid .. ":" .. zone, { oid = oid, who = ObjectName(oid), chance = chance, zone = zone,
+                        zoneName = ZoneName(zone), spawns = n, kind = "object" })
+                end
+            end
+            for uid in pairs(item.V or {}) do
+                local u = units[uid]
+                for _, c in pairs(u and u.coords or {}) do
+                    if c[3] then
+                        spot("v" .. uid, { uid = uid, who = UnitName_(uid), chance = 100, zone = c[3],
+                            zoneName = ZoneName(c[3]), spawns = 1, kind = "vendor" })
+                        break
+                    end
+                end
+            end
+        end
+    end
+    -- mobs looted here (or shared) that pfQuest doesn't list for this item: Epoch's own drops
+    for npc, l in pairs(learned) do
+        local known = false
+        for _, s in ipairs(spots) do if s.uid == npc then known = true end end
+        if not known and l.kills > 0 then
+            if units[npc] then
+                addUnit(npc, 100 * l.count / l.kills)
+            else
+                spot("l" .. npc, { uid = npc, who = l.name, chance = 100 * l.count / l.kills, zoneName = l.zone,
+                    spawns = 1, est = l.kills, seen = true, kind = "mob", noMap = true })
+            end
+        end
+    end
+    -- AtlasLoot bosses pfQuest doesn't know
+    for _, b in ipairs(LootCodexSources and LootCodexSources.boss and LootCodexSources.boss[id] or {}) do
+        local who = b[1] ~= "" and b[1] or b[2]
+        local dup = false
+        for _, s in ipairs(spots) do if s.who == who then dup = true end end
+        if not dup and not who:find("^Trash") then
+            spot("b" .. who, { who = who, chance = b[3] or 0, dungeon = b[2], zoneName = b[2], spawns = 1,
+                rank = "3", kind = "mob", noMap = true })
+        end
+    end
+    for _, s in ipairs(spots) do
+        -- (a mob only known from kills: how often it was killed stands in for how many there are)
+        local n = math.min(math.max(s.spawns or 1, s.est or 0), 25)
+        local mult = (s.kind == "mob" and LevelMult(s.lo, s.hi) or 1) * (RANK_MULT[s.rank] or 1)
+        if s.dungeon then mult = mult * 0.35 end
+        if s.kind == "object" then mult = mult * 0.3 end      -- chests: slow respawns, often locked
+        if s.kind == "vendor" then
+            s.score = 1e6                         -- buying it beats farming it
+        else
+            s.score = math.max(s.chance or 0, 0.01) * (1 + math.sqrt(n)) * mult
+        end
+        s.rankName = RANK_NAME[s.rank]
+    end
+    table.sort(spots, function(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        return (a.who or "") < (b.who or "")
+    end)
+    return spots, hasPf and true or false
+end
+
+-- pins one farm spot's mob (or object) and opens the map on its zone
+function LC.ShowFarmSpot(s)
+    if not LC.CanShowOnMap() then
+        Print("turn on map pins in /codex settings (needs pfQuest) to see farm spots on the map.")
+        return
+    end
+    if s.noMap or not (s.uid or s.oid) then
+        Print((s.who or "?") .. ": pfQuest has no map position for it" .. (s.zoneName and (" (" .. s.zoneName .. ")") or "") .. ".")
+        return
+    end
+    if s.oid then
+        pfMap:DeleteNode(PIN_TAG)
+        pfDatabase:SearchObjectID(s.oid, { addon = PIN_TAG })
+        pfMap:UpdateNodes()
+        if s.zone and OnWorldMap(s.zone) then pfMap:ShowMapID(s.zone) end
+        return
+    end
+    LC.ShowMobOnMap(s.uid, s.who)
+    if s.zone and OnWorldMap(s.zone) then pfMap:ShowMapID(s.zone)
+    elseif s.dungeon then
+        local z = EntranceZone(s.dungeon)
+        if z then pfMap:ShowMapID(z) end
+    end
+end
+
 -- pins every wishlist item, then opens the zone where the most of them are best found
 function LC.ShowWishlistOnMap()
     if not LC.CanShowOnMap() then return end

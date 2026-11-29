@@ -25,6 +25,7 @@ local mobs, itemMobs, itemVendors, itemQuests = {}, {}, {}, {}
 local trainerReq = {}           -- profession -> { crafted item -> skill a trainer asks for }
 local counts = { mobs = 0, vendors = 0, quests = 0, records = 0, received = 0, senders = 0 }
 local senders = {}
+local finds, findsDirty = nil, true   -- New Finds (LC.Discoveries), rebuilt after new kills
 local fishCounter = 0
 local EMPTY_FLUSH = 300         -- seconds between saving/sharing the counted empty corpses
 local emptyPending = {}         -- npc -> the "E" record being counted
@@ -91,6 +92,7 @@ local function Index(r)
             itemMobs[id][r.npc] = true
         end
         for id in pairs(m.items) do LC.ForgetSources(id) end   -- the kill count changed every chance
+        findsDirty = true
         if LC.ForgetUnitDrops then LC.ForgetUnitDrops() end
         if LC.ForgetLearnedBosses then LC.ForgetLearnedBosses() end
     elseif r.t == "V" then
@@ -462,7 +464,7 @@ function LC.LearnedFor(id)
     local function put(e) list = list or {}; list[#list + 1] = e end
     for npc in pairs(itemMobs[id] or {}) do
         local m = mobs[npc]
-        put({ kind = "L", name = m.name, zone = m.zone, count = m.items[id], kills = m.kills, shared = m.shared })
+        put({ kind = "L", npc = npc, name = m.name, zone = m.zone, count = m.items[id], kills = m.kills, shared = m.shared })
     end
     for _, v in pairs(itemVendors[id] or {}) do
         put({ kind = "V", name = v.name, zone = v.zone, shared = v.shared })
@@ -573,6 +575,72 @@ function LC.LearnedHas(id, kind)
 end
 
 function LC.LearnedCounts() return counts end
+
+------------------------------------------------------------------------
+-- New Finds: drops that you or your guild looted which neither pfQuest nor AtlasLoot lists for that
+-- creature -- Epoch's own loot. item -> { first = time, by = name or nil (you), count, kills, npc, mob,
+-- zone, mobs = number of creatures, newItem = no database lists the item at all }
+------------------------------------------------------------------------
+function LC.ForgetFinds() findsDirty = true end
+
+local MATERIALS = { Leather = true, Cloth = true, Meat = true, Herb = true, ["Metal & Stone"] = true }
+
+function LC.Discoveries()
+    if finds and not findsDirty then return finds end
+    if not (LC.KnownDrop and pfDB and pfDB.units and pfDB.units.data) then return nil end   -- needs pfQuest
+    finds, findsDirty = {}, false
+    local bossData = LootCodexSources and LootCodexSources.boss or {}
+    local pfItems = pfDB.items and pfDB.items.data or {}
+    local enum = LootCodexData and LootCodexData.enum
+    -- not news: junk, gathering materials (skinning loot is recorded like a kill), and anything pfQuest
+    -- already lists from many creatures (cloth, common world drops turning up on one more mob)
+    local verdict = {}
+    local function Boring(id)
+        if verdict[id] ~= nil then return verdict[id] end
+        local boring = false
+        local r = LC.Item and LC.Item(id)
+        if r and r[2] == 0 then boring = true end
+        if r and enum and MATERIALS[enum.subclass[r[6]] or ""] and enum.class[r[5]] == "Trade Goods" then boring = true end
+        local pf = pfItems[id]
+        if not boring and type(pf) == "table" then
+            if pf.R then boring = true end
+            local n = 0
+            for _ in pairs(pf.U or {}) do n = n + 1 end
+            if n >= 25 then boring = true end
+        end
+        verdict[id] = boring
+        return boring
+    end
+    local function scan(rec)
+        for _, r in pairs(rec) do
+            if r.t == "K" and type(r.npc) == "number" and r.items and r.items ~= "" then   -- not fishing
+                for id in r.items:gmatch("%d+") do
+                    id = tonumber(id)
+                    if not Boring(id) and LC.KnownDrop(r.npc, r.name, id) == false then
+                        local f = finds[id]
+                        if not f then
+                            f = { first = r.rt or 0, by = r.src, count = 0, npcs = {}, mobs = 0,
+                                newItem = pfItems[id] == nil and bossData[id] == nil }
+                            finds[id] = f
+                        end
+                        f.count = f.count + 1
+                        if not f.npcs[r.npc] then f.npcs[r.npc] = true; f.mobs = f.mobs + 1 end
+                        if (r.rt or 0) < f.first then f.first, f.by = r.rt or 0, r.src end
+                        -- the creature it came from most
+                        local m = mobs[r.npc]
+                        local n = m and m.items[id] or 0
+                        if n > (f.best or 0) then
+                            f.best, f.npc, f.mob, f.zone, f.kills = n, r.npc, m.name or r.name, m.zone or r.zone, m.kills
+                        end
+                    end
+                end
+            end
+        end
+    end
+    scan(shared)
+    scan(log.rec)
+    return finds
+end
 
 -- drop everything other players sent (optionally only one of them), and stop listening to them
 function LC.ForgetShared(who)

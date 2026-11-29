@@ -68,6 +68,17 @@ end
 
 function LC.ForgetUnitDrops() wipe(cache) end
 
+-- does pfQuest or AtlasLoot already say this creature drops this item? (the New Finds tab)
+-- nil when pfQuest isn't loaded: then nothing can be called new
+function LC.KnownDrop(npc, name, item)
+    if not (pfDB and pfDB.units and pfDB.units.data) then return nil end
+    if not unitItems then BuildIndex() end
+    local u = unitItems[npc]
+    if u and u[item] then return true end
+    local b = name and bossItems[name:lower()]
+    return (b and b[item]) and true or false
+end
+
 -- npc -> { item = chance } from pfQuest (built once; also used by the Dungeons tab)
 function LC.UnitDropIndex()
     if not unitItems then BuildIndex() end

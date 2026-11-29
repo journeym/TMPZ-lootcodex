@@ -2,7 +2,7 @@
 ## Title: |cff33ccffTMPZ-LootCodex|r
 ## Notes: Search and filter every item on the server by slot, stats and level, and see where it comes from. /codex to open.
 ## Author: andy
-## Version: 1.5.8
+## Version: 1.5.9
 ## OptionalDeps: pfQuest-wotlk, pfQuest-epoch, pfQuest
 ## SavedVariables: LootCodexDB, LootCodexLog
 
@@ -12,10 +12,13 @@ Sources.lua
 Recorder.lua
 Sync.lua
 LootCodex.lua
+QuestData.lua
+DungeonQuests.lua
 Minimap.lua
 UnitTips.lua
 Upgrades.lua
 Wishlist.lua
+Farm.lua
 Tracker.lua
 Learn.lua
 Settings.lua

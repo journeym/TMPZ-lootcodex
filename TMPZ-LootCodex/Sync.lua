@@ -32,6 +32,27 @@ local catchup                   -- { from, added, last } while a guildmate is se
 
 local function Enabled() return not LootCodexDB or LootCodexDB.share ~= false end
 
+------------------------------------------------------------------------
+-- catch-up is remembered per guild. One shared "last seen" meant that after joining a new guild you
+-- only asked for what was found since your last login, so the new guild never sent you anything it
+-- had found before you joined (2026-11-29). A guild we've never caught up with is asked for everything.
+-- Logs from before this change have one lastSeen and no guild: it is taken to be the current guild's.
+------------------------------------------------------------------------
+local function GuildName()
+    if not IsInGuild() then return nil end
+    return (GetGuildInfo("player"))       -- nil for a few seconds after login
+end
+
+local function GuildSince(g)
+    log.guilds = log.guilds or {}
+    if log.guilds[g] == nil and not log.guildsMigrated then
+        log.guilds[g] = log.lastSeen or 0
+    end
+    log.guildsMigrated = true
+    return log.guilds[g] or 0
+end
+local askedGuild                -- the guild our catch-up request went to this session
+
 local function Pack(strings)
     local out, cur = {}, ""
     for _, s in ipairs(strings) do
@@ -212,9 +233,11 @@ driver:SetScript("OnUpdate", function()
     local now = GetTime()
     if askAt and now >= askAt then
         askAt = nil
-        if Enabled() and IsInGuild() then
-            Queue("GUILD", nil, "S^" .. PROTO .. "^" .. (log.lastSeen or 0))
-            asked = true
+        local g = GuildName()
+        if IsInGuild() and not g then askAt = now + 5 end    -- guild name not known yet: try again shortly
+        if Enabled() and g then
+            Queue("GUILD", nil, "S^" .. PROTO .. "^" .. GuildSince(g))
+            asked, askedGuild = true, g
         end
         if Enabled() then
             if IsInGuild() then Queue("GUILD", nil, "R^" .. MY_VERSION) end
@@ -247,7 +270,10 @@ driver:SetScript("OnUpdate", function()
     end
     if now >= nextSeen then
         nextSeen = now + 60
-        if asked then log.lastSeen = time() end    -- only after we've asked, or we'd skip what we missed
+        if asked then                              -- only after we've asked, or we'd skip what we missed
+            log.lastSeen = time()
+            if askedGuild and askedGuild == GuildName() then log.guilds[askedGuild] = time() end
+        end
     end
     if now >= nextSend and #queue > 0 then
         nextSend = now + SEND_GAP
@@ -309,10 +335,17 @@ LC.SyncSystemFilter = SystemFilter
 
 driver:RegisterEvent("CHAT_MSG_ADDON")
 driver:RegisterEvent("PLAYER_ENTERING_WORLD")
+driver:RegisterEvent("PLAYER_GUILD_UPDATE")
 driver:SetScript("OnEvent", function(self, event, prefix, msg, channel, sender)
     if event == "PLAYER_ENTERING_WORLD" then
         self:UnregisterEvent("PLAYER_ENTERING_WORLD")
         askAt = GetTime() + ASK_DELAY
+        return
+    end
+    if event == "PLAYER_GUILD_UPDATE" then
+        -- joined (or switched to) a different guild mid-session: catch up with it
+        local g = GuildName()
+        if log and asked and g and g ~= askedGuild and not askAt then askAt = GetTime() + ASK_DELAY end
         return
     end
     if prefix ~= PREFIX or not log or not Enabled() then return end
@@ -327,3 +360,15 @@ function LC.SyncStart(l)
 end
 
 function LC.SyncQueued() return #queue end
+
+-- /codex resync: ask the guild for everything it has, as if we had never caught up with it
+function LC.Resync()
+    local g = GuildName()
+    if not log or not g then return false end
+    log.guilds = log.guilds or {}
+    log.guilds[g] = 0
+    log.guildsMigrated = true
+    asked = false
+    askAt = GetTime() + 1
+    return true
+end
