@@ -1,7 +1,9 @@
 ## Interface: 30300
 ## Title: |cff33ccffTMPZ-LootCodex|r Data
 ## Notes: Item database for TMPZ-LootCodex. Loaded automatically when its window opens.
-## Author: andy
+## Author: Thempz
+## X-Copyright: (c) 2026 Thempz. All rights reserved. See LICENSE.txt.
+## X-License: Free to use. No modified re-uploads, no AI-made modifications, credit required.
 ## Version: 1.0.0
 ## LoadOnDemand: 1
 
@@ -15,3 +17,4 @@ Items06.lua
 Items07.lua
 Items08.lua
 Items09.lua
+ItemsExtra.lua

@@ -151,7 +151,7 @@ local function Drops(npc, name)
         return a.id < b.id
     end)
     list.world = worldRefs[npc]
-    list.kills = m and m.kills or 0
+    list.mob = m                                     -- kill count shown: LC.ShownKills at draw time
     cache[key] = list
     return list
 end
@@ -234,9 +234,11 @@ local function OnUnit(tip)
         end
     end
     if list.world then tip:AddLine("Also drops random world items.", 0.6, 0.6, 0.6) end
-    if list.kills > 0 then
-        tip:AddLine(string.format("Looted %d time%s (yours and shared).", list.kills, list.kills == 1 and "" or "s"),
-            0.5, 0.5, 0.5)
+    local kills = LC.ShownKills(list.mob)
+    if kills > 0 then
+        local shared = LootCodexDB and LootCodexDB.sharedKills
+        tip:AddLine(string.format("%s %d time%s%s.", shared and "Looted" or "You looted it", kills, kills == 1 and "" or "s",
+            shared and " (yours and shared)" or ""), 0.5, 0.5, 0.5)
     end
     tip:Show()
 end

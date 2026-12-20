@@ -31,6 +31,9 @@ local asked = false
 local catchup                   -- { from, added, last } while a guildmate is sending us what we missed
 
 local function Enabled() return not LootCodexDB or LootCodexDB.share ~= false end
+-- a GM / test account (Retract.lua) still hears the guild but never sends a thing: not live finds,
+-- not catch-ups, not even the version line
+local function CanSend() return Enabled() and not (LC.IsGMAccount and LC.IsGMAccount()) end
 
 ------------------------------------------------------------------------
 -- catch-up is remembered per guild. One shared "last seen" meant that after joining a new guild you
@@ -82,7 +85,7 @@ end
 
 -- called by Recorder.lua for every record learned here
 function LC.ShareLive(encoded)
-    if Enabled() and encoded then live[#live + 1] = encoded end
+    if CanSend() and encoded then live[#live + 1] = encoded end
 end
 
 local function FlushLive()
@@ -183,7 +186,7 @@ local function OnMessage(msg, channel, sender)
     end
     if kind == "S" then
         local proto, since = msg:match("^S%^(%d+)%^(%d+)")
-        if tonumber(proto) ~= PROTO or channel ~= "GUILD" or GetTime() < busyUntil or pendingFor then return end
+        if tonumber(proto) ~= PROTO or channel ~= "GUILD" or GetTime() < busyUntil or pendingFor or not CanSend() then return end
         since = tonumber(since) - CLOCK_MARGIN
         for _, r in pairs(LC.Records()) do
             if (r.rt or 0) > since then
@@ -199,9 +202,11 @@ local function OnMessage(msg, channel, sender)
         if who == pendingFor then pendingFor = nil end            -- someone else is answering
         if who == me and channel == "GUILD" then
             -- someone is sending us their records: send ours back to them
-            local mine = RecordsSince(log.lastPush or 0)
-            Whisper(sender, mine)
-            log.lastPush = time()
+            local mine = CanSend() and RecordsSince(log.lastPush or 0) or {}
+            if CanSend() then
+                Whisper(sender, mine)
+                log.lastPush = time()
+            end
             catchup = { from = sender, added = 0, last = GetTime() }
             LC.ShareActivity(string.format("catching up with the guild: %s is sending what you missed%s.", sender,
                 #mine > 0 and string.format(" (sending them your %d finds too)", #mine) or ""))
@@ -235,11 +240,11 @@ driver:SetScript("OnUpdate", function()
         askAt = nil
         local g = GuildName()
         if IsInGuild() and not g then askAt = now + 5 end    -- guild name not known yet: try again shortly
-        if Enabled() and g then
+        if CanSend() and g then
             Queue("GUILD", nil, "S^" .. PROTO .. "^" .. GuildSince(g))
             asked, askedGuild = true, g
         end
-        if Enabled() then
+        if CanSend() then
             if IsInGuild() then Queue("GUILD", nil, "R^" .. MY_VERSION) end
             local group = GroupChannel()
             if group then Queue(group, nil, "R^" .. MY_VERSION) end
@@ -250,7 +255,7 @@ driver:SetScript("OnUpdate", function()
     end
     if versionReplyAt and now >= versionReplyAt then
         versionReplyAt = nil
-        if Enabled() and IsInGuild() then Queue("GUILD", nil, "R^" .. MY_VERSION, true) end
+        if CanSend() and IsInGuild() then Queue("GUILD", nil, "R^" .. MY_VERSION, true) end
     end
     if pendingFor and now >= pendingAt then
         local who, since = pendingFor, pendingSince
@@ -278,7 +283,7 @@ driver:SetScript("OnUpdate", function()
     if now >= nextSend and #queue > 0 then
         nextSend = now + SEND_GAP
         local m = table.remove(queue, 1)
-        if Enabled() then
+        if CanSend() then
             if m.channel == "WHISPER" then whisperedAt[m.target] = now end
             SendAddonMessage(PREFIX, m.text, m.channel, m.target)
         end
@@ -351,6 +356,7 @@ driver:SetScript("OnEvent", function(self, event, prefix, msg, channel, sender)
     if prefix ~= PREFIX or not log or not Enabled() then return end
     me = me or UnitName("player")
     if sender == me then return end
+    if LC.IsGMChar and LC.IsGMChar(sender) then return end   -- a GM / test character: never take its data
     OnMessage(msg, channel, sender)
 end)
 

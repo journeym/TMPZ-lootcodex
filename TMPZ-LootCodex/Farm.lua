@@ -6,7 +6,7 @@ LootCodex = LootCodex or {}
 local LC = LootCodex
 
 local ROWS, ROW_H, W = 16, 30, 360
-local panel, scroll, rows, title, note
+local panel, scroll, rows, title, note, hint
 local spots, itemId = {}, nil
 
 local function Print(msg) DEFAULT_CHAT_FRAME:AddMessage("|cff33ccffTMPZ-LootCodex:|r " .. msg) end
@@ -57,7 +57,7 @@ end
 local function Update()
     if not panel or not panel:IsShown() then return end
     title:SetText(itemId and ("Where to farm " .. ItemText(itemId)) or "Where to farm")
-    FauxScrollFrame_Update(scroll, #spots, ROWS, ROW_H)
+    FauxScrollFrame_Update(scroll, #spots, math.min(ROWS, #spots), ROW_H)
     local offset = FauxScrollFrame_GetOffset(scroll)
     for i = 1, ROWS do
         local row, s = rows[i], spots[offset + i]
@@ -91,26 +91,28 @@ local function Build()
 
     title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("TOPLEFT", 18, -18)
-    title:SetPoint("RIGHT", -36, 0)
+    title:SetWidth(W - 54)
+    title:SetJustifyV("TOP")
     title:SetJustifyH("LEFT")
     note = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     note:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
-    note:SetPoint("RIGHT", -18, 0)
+    note:SetWidth(W - 36)
+    note:SetJustifyV("TOP")
     note:SetJustifyH("LEFT")
 
     local close = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -6, -6)
 
-    local hint = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    hint:SetPoint("BOTTOMLEFT", 18, 18)
-    hint:SetPoint("RIGHT", -18, 0)
+    hint = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    hint:SetPoint("BOTTOMLEFT", 18, 16)
+    hint:SetWidth(W - 36)
     hint:SetJustifyH("LEFT")
     hint:SetText("Best first: drop chance, how many spawn, their level against yours, elites and dungeons"
         .. " count for less.  Click: show on map.")
 
     scroll = CreateFrame("ScrollFrame", "LootCodexFarmScroll", panel, "FauxScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", 14, -56)
-    scroll:SetPoint("BOTTOMRIGHT", -36, 48)
+    scroll:SetPoint("BOTTOMRIGHT", -36, 20)
     scroll:SetScript("OnVerticalScroll", function(self, offset)
         FauxScrollFrame_OnVerticalScroll(self, offset, ROW_H, Update)
     end)
@@ -145,6 +147,19 @@ local function Build()
     panel:SetScript("OnShow", Update)
 end
 
+-- fits the panel to its texts: a long item name or note wraps and pushes the list down, and the panel
+-- is only as tall as the places it lists (just the note when there are none)
+local function Fit()
+    local top = 18 + title:GetHeight() + 4 + note:GetHeight() + 8
+    local shown = math.min(ROWS, #spots)
+    local bottom = 16 + hint:GetHeight() + 8
+    scroll:SetPoint("TOPLEFT", 14, -top)
+    scroll:SetPoint("BOTTOMRIGHT", -36, bottom)
+    for i, row in ipairs(rows) do row:SetPoint("TOPLEFT", 18, -top - (i - 1) * ROW_H) end
+    if shown > 0 then scroll:Show() else scroll:Hide() end
+    panel:SetHeight(top + shown * ROW_H + bottom)
+end
+
 function LC.ShowFarm(id)
     if not id then return end
     if not panel then Build() end
@@ -157,6 +172,8 @@ function LC.ShowFarm(id)
     else
         panel:SetPoint("CENTER")
     end
+    hint:SetText(#spots == 0 and "" or ("Best first: drop chance, how many spawn, their level against yours,"
+        .. " elites and dungeons count for less.  Click: show on map."))
     if #spots == 0 then
         note:SetText(hasPf and "No known drop source: it may be crafted, a quest reward, or not drop at all."
             or "Nothing learned yet. Install pfQuest for every known drop source.")
@@ -165,6 +182,8 @@ function LC.ShowFarm(id)
             .. (hasPf and "" or "  |cff888888(only what you've looted: install pfQuest for more)|r"))
     end
     if LC.HideDungeonQuests then LC.HideDungeonQuests() end   -- same spot beside the window
+    title:SetText("Where to farm " .. ItemText(id))
+    Fit()
     panel:Show()
     Update()
 end

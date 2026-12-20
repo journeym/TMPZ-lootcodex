@@ -1,0 +1,45 @@
+TMPZ-LootCodex - Terms of Use
+Copyright (c) 2026 Thempz (author of TMPZ-LootCodex). All rights reserved.
+
+TMPZ-LootCodex, including its code, its data files and its name, is the author's work. It is
+shared free for players to use, NOT as open source. Using the addon means you agree to these terms.
+
+
+YOU MAY
+  - Download, install and use the addon for your own play.
+  - Share the official, unchanged zip with other players, as long as every file is kept as it is,
+    including this one, and the author is credited.
+  - Change it on your own computer for your own use only, as long as you never share or publish
+    the changed version.
+
+
+YOU MAY NOT, unless the author gives you written permission first
+  - Share, upload or publish a modified version of the addon, or any part of it, anywhere
+    (forums, Discord, GitHub, CurseForge, websites, guild sites, etc.).
+  - Re-upload the addon, or a renamed copy or "fork" of it, as your own work, or remove or change
+    the author credit, the name, or this file.
+  - Copy its code, data or design into another addon or project.
+  - Sell it, put it behind a paywall, or bundle it with something you charge for.
+
+
+AI TOOLS
+  - You may not use AI tools of any kind (for example ChatGPT, Claude, Copilot, Gemini or similar)
+    to modify, rewrite, convert, port or extend this addon, or to make a new addon from its code
+    or data. You may also not give its code or data to an AI tool for that purpose.
+  - This applies to everyone except the author.
+
+
+CREDIT
+  Wherever you share or mention the addon, credit it as:
+      "TMPZ-LootCodex by Thempz"
+
+
+SUGGESTIONS AND FIXES
+  Found a bug or have an idea? Send it to the author on the Project Epoch forums instead of making
+  your own version. Good ideas get added to the official addon, with credit to whoever suggested them.
+
+
+Breaking these terms ends your permission to use or share the addon. Copies published without
+permission will be reported to the site hosting them for removal.
+
+THE ADDON IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.

@@ -11,15 +11,64 @@ LC.STAR = STAR
 
 local function CharKey() return (GetRealmName() or "") .. "-" .. (UnitName("player") or "") end
 
+------------------------------------------------------------------------
+-- Each character's lists (wishlist, recently viewed, map tracking) are kept twice since 2.0: in the
+-- character's own saved file (LootCodexChar) and, as before, in the account file under realm-name.
+-- Both are the SAME table, so WoW writes a full copy into each file. Players reported wishlists
+-- emptying after updates and talent changes; the account file holds the whole shared log (10+ MB) and
+-- is the one that gets lost when the game doesn't save it. Whichever file survives, Reconcile puts
+-- the list back at the next login. A realm that was renamed keeps the character's list too.
+------------------------------------------------------------------------
+local LISTS = { "wish", "recent", "mapTrack" }
+
 local function Store(key)
-    LootCodexDB[key] = LootCodexDB[key] or {}
-    local per = LootCodexDB[key][CharKey()]
+    LootCodexChar = LootCodexChar or {}
+    local per = LootCodexChar[key]
     if not per then
         per = {}
-        LootCodexDB[key][CharKey()] = per
+        LootCodexChar[key] = per
     end
     return per
 end
+
+-- the account file's copy for this character; if there is none, this character's list from a realm
+-- with another name (only when exactly one realm has one)
+local function AccountCopy(key)
+    local all = LootCodexDB[key]
+    local own = all[CharKey()]
+    if own and next(own) then return own end
+    local name, found, n = UnitName("player") or "", nil, 0
+    for k, t in pairs(all) do
+        if type(t) == "table" and next(t) and k:sub(-(#name + 1)) == "-" .. name then found, n = t, n + 1 end
+    end
+    return n == 1 and found or own
+end
+
+local function Reconcile()
+    if not LootCodexDB or not UnitName("player") then return end
+    LootCodexChar = LootCodexChar or {}
+    for _, key in ipairs(LISTS) do
+        LootCodexDB[key] = LootCodexDB[key] or {}
+        local acc, char = AccountCopy(key), LootCodexChar[key] or {}
+        if acc and acc ~= char then
+            if key == "wish" then
+                for id, t in pairs(acc) do if char[id] == nil then char[id] = t end end   -- union
+            elseif not next(char) then
+                char = acc                                -- an ordered list: keep whichever copy has one
+            end
+        end
+        LootCodexChar[key] = char
+        LootCodexDB[key][CharKey()] = char                -- one table, saved in both files
+    end
+end
+LC.ReconcileLists = Reconcile
+
+local reconcile = CreateFrame("Frame")
+reconcile:RegisterEvent("PLAYER_LOGIN")
+reconcile:SetScript("OnEvent", function(self)
+    self:UnregisterEvent("PLAYER_LOGIN")
+    Reconcile()
+end)
 
 local function Print(msg) DEFAULT_CHAT_FRAME:AddMessage("|cff33ccffTMPZ-LootCodex:|r " .. msg) end
 
@@ -147,7 +196,7 @@ local function ObjectName(oid) return pfDB.objects and pfDB.objects.loc and pfDB
 local function AddSpawns(out, coords, chance, who)
     local per = {}
     for _, c in pairs(coords or {}) do
-        if c[3] then per[c[3]] = (per[c[3]] or 0) + 1 end
+        if c[3] and LC.ZoneOnServer(c[3]) then per[c[3]] = (per[c[3]] or 0) + 1 end   -- vanilla zones only
     end
     for zone, n in pairs(per) do out[#out + 1] = { zone = zone, chance = chance, spawns = n, who = who } end
 end
@@ -175,6 +224,7 @@ local function EntranceZone(dungeon)
 end
 
 local function AddDungeon(out, dungeon, chance, who)
+    if not LC.InstanceOnServer(dungeon) then return end      -- Karazhan, Utgarde Keep...: not on Epoch
     local zone = EntranceZone(dungeon)
     if zone then
         out[#out + 1] = { zone = zone, chance = chance, spawns = 0, who = who, dungeon = dungeon }
@@ -405,17 +455,21 @@ function LC.FarmSpots(id)
         local rank = u and u.rnk
         local base = { uid = uid, who = UnitName_(uid), chance = chance, lo = lo, hi = hi, rank = rank,
             seen = seen, kind = how or "mob" }
-        local per = {}
+        local per, anywhere = {}, false
         for _, c in pairs(u and u.coords or {}) do
-            if c[3] then per[c[3]] = (per[c[3]] or 0) + 1 end
+            if c[3] then
+                anywhere = true
+                if LC.ZoneOnServer(c[3]) then per[c[3]] = (per[c[3]] or 0) + 1 end
+            end
         end
+        if anywhere and not next(per) then return end        -- only in Outland / Northrend
         if next(per) then
             for zone, n in pairs(per) do
                 local s = spot("u" .. uid .. ":" .. zone, setmetatable({ zone = zone, spawns = n }, { __index = base }))
                 s.zoneName = ZoneName(zone)
                 if s.zoneName and ENTRANCES[s.zoneName] then s.dungeon = s.zoneName end
             end
-        elseif unitzone[uid] then
+        elseif unitzone[uid] and LC.InstanceOnServer(unitzone[uid]) then
             local s = spot("u" .. uid, setmetatable({ dungeon = unitzone[uid], spawns = 1 }, { __index = base }))
             s.zoneName = unitzone[uid]
         end
@@ -432,7 +486,7 @@ function LC.FarmSpots(id)
             for oid, chance in pairs(item.O or {}) do
                 local per = {}
                 for _, c in pairs(objects[oid] and objects[oid].coords or {}) do
-                    if c[3] then per[c[3]] = (per[c[3]] or 0) + 1 end
+                    if c[3] and LC.ZoneOnServer(c[3]) then per[c[3]] = (per[c[3]] or 0) + 1 end
                 end
                 for zone, n in pairs(per) do
                     spot("o" .. oid .. ":" .. zone, { oid = oid, who = ObjectName(oid), chance = chance, zone = zone,
@@ -442,7 +496,7 @@ function LC.FarmSpots(id)
             for uid in pairs(item.V or {}) do
                 local u = units[uid]
                 for _, c in pairs(u and u.coords or {}) do
-                    if c[3] then
+                    if c[3] and LC.ZoneOnServer(c[3]) then
                         spot("v" .. uid, { uid = uid, who = UnitName_(uid), chance = 100, zone = c[3],
                             zoneName = ZoneName(c[3]), spawns = 1, kind = "vendor" })
                         break
@@ -469,7 +523,7 @@ function LC.FarmSpots(id)
         local who = b[1] ~= "" and b[1] or b[2]
         local dup = false
         for _, s in ipairs(spots) do if s.who == who then dup = true end end
-        if not dup and not who:find("^Trash") then
+        if not dup and not who:find("^Trash") and LC.InstanceOnServer(b[2]) then
             spot("b" .. who, { who = who, chance = b[3] or 0, dungeon = b[2], zoneName = b[2], spawns = 1,
                 rank = "3", kind = "mob", noMap = true })
         end

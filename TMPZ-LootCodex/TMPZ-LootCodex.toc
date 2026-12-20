@@ -1,13 +1,19 @@
 ## Interface: 30300
 ## Title: |cff33ccffTMPZ-LootCodex|r
 ## Notes: Search and filter every item on the server by slot, stats and level, and see where it comes from. /codex to open.
-## Author: andy
-## Version: 1.5.9
+## Author: Thempz
+## X-Copyright: (c) 2026 Thempz. All rights reserved. See LICENSE.txt.
+## X-License: Free to use. No modified re-uploads, no AI-made modifications, credit required.
+## Version: 2.0
 ## OptionalDeps: pfQuest-wotlk, pfQuest-epoch, pfQuest
 ## SavedVariables: LootCodexDB, LootCodexLog
+## SavedVariablesPerCharacter: LootCodexChar
 
 SourcesData.lua
+EpochBossLoot.lua
+EnchantData.lua
 SharedLog.lua
+Retract.lua
 Sources.lua
 Recorder.lua
 Sync.lua

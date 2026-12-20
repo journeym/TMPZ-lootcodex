@@ -67,6 +67,11 @@ local function Page(name, parent, intro)
     local title = p:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     Place(p, title, LEFT)
     title:SetText("|cff33ccffTMPZ-LootCodex|r" .. (parent and ("  -  " .. name) or ""))
+    if not parent then
+        local by = p:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+        by:SetPoint("LEFT", title, "RIGHT", 10, -1)
+        by:SetText("v" .. (GetAddOnMetadata("TMPZ-LootCodex", "Version") or "?") .. " by Thempz  -  all rights reserved, see LICENSE.txt")
+    end
     p.y = p.y - 24
     if intro then
         local t = p:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
@@ -190,6 +195,10 @@ local srcBox = Check(tips, "Show where items come from", "Drops, crafting, quest
     "tooltip", { indent = 24 })
 local oddsBox = Check(tips, "Kills until likely", "For drops: kills needed on average and for 90% odds, and how your kills have gone.",
     "killOdds", { indent = 24 })
+Check(tips, "Count shared kills in kill counts",
+    "Off: \"Your kills\" and \"You looted it N times\" count only this account's own kills."
+    .. " On: guild and group members' shared kills too. Drop chances always use everyone's.",
+    "sharedKills", { indent = 24, onChange = function() if LC.ForgetUnitDrops then LC.ForgetUnitDrops() end end })
 local function UpdateItemOptions()
     Enable(srcBox, itemBox:GetChecked() and true or false)
     Enable(oddsBox, itemBox:GetChecked() and true or false)
@@ -282,6 +291,9 @@ Check(learn, "Record what I loot, what vendors sell and quest rewards",
     "Shown in tooltips as \"seen\", with real drop counts.", "record")
 Check(learn, "Share with guild and group members using TMPZ-LootCodex",
     "Hidden addon messages, about one a second at most. Nothing shows in chat.", "share")
+Check(learn, "GM / test account: never send anything",
+    "For an account that can see unreleased items or spawn mobs. It still hears the guild but shares nothing.",
+    "gmAccount", { indent = 24 })
 Check(learn, "Show new shared finds on the minimap button",
     "A green number on the button counts what others found since you last hovered it; hover to see them."
     .. " While it's on, sharing stays out of the chat window.",

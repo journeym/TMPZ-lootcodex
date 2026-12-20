@@ -1,3 +1,7 @@
+-- TMPZ-LootCodex by Thempz. Copyright (c) 2026, all rights reserved. Free to use; NOT open source.
+-- Do not publish modified copies or re-uploads, remove the credit, or use AI tools to modify it.
+-- Full terms: LICENSE.txt in this folder.
+
 -- Loot Codex: search and filter every item on the server.
 -- Item data lives in the LootCodex_Data addon (LoadOnDemand), loaded the first
 -- time the window opens. Sources come from Sources.lua.
@@ -133,6 +137,8 @@ local recipes = {}       -- prof -> { item = skill rank or 0 }
 local materials = {}     -- prof -> { item = number of recipes using it }
 local reagentsOf = {}    -- prof -> { item = "id:n,..." }
 local recipeMakes = {}   -- recipe item -> the item its craft makes (from craftInfo's recipe column)
+local enchantList = {}   -- Enchanting's enchants (spells, not items): EnchantData.lua rows as tables
+local enchantOf = {}     -- formula item -> its enchant
 local dungeons = {}      -- instance -> { boss -> { item = chance } }
 local fromPfQuest = {}   -- instances filled from pfQuest because AtlasLoot has none
 local CLASSIC_EXTRA = { ["Molten Core"] = true, ["Blackwing Lair"] = true, ["Onyxia's Lair"] = true,
@@ -211,6 +217,24 @@ local function BuildIndexes()
                     rid = tonumber(rid)
                     if D[rid] then materials[p][rid] = (materials[p][rid] or 0) + 1 end
                 end
+            end
+        end
+    end
+    -- enchants: spells with no item of their own. Their reagents count as Enchanting materials.
+    wipe(enchantList); wipe(enchantOf)
+    for _, e in ipairs(LootCodexSources and LootCodexSources.enchant or {}) do
+        local en = { spell = e[1], name = e[2], effect = e[3], learn = e[4], recipe = e[5], reagents = e[6],
+            yellow = e[7], grey = e[8] }
+        local parts = {}
+        for rid, n in en.reagents:gmatch("(%d+):(%d+)") do parts[#parts + 1] = n .. "x " .. ItemName(tonumber(rid)) end
+        en.rtext = table.concat(parts, ", ")
+        en.lname = (en.name .. " " .. en.effect .. " " .. en.rtext):lower()
+        enchantList[#enchantList + 1] = en
+        if en.recipe > 0 then enchantOf[en.recipe] = en end
+        if materials.Enchanting then
+            for rid in en.reagents:gmatch("(%d+):%d+") do
+                rid = tonumber(rid)
+                if D[rid] then materials.Enchanting[rid] = (materials.Enchanting[rid] or 0) + 1 end
             end
         end
     end
@@ -336,6 +360,7 @@ local function EnsureData()
     table.sort(allIds)
     if LC.MergeLearnedItems then LC.MergeLearnedItems() end
     BuildIndexes()
+    if LC.PurgeGatherRecords then LC.PurgeGatherRecords() end   -- needs the item data (Recorder.lua)
     return true
 end
 
@@ -448,7 +473,7 @@ local function Dungeons()
                 for k, v in pairs(known or {}) do copy[k] = v end
                 allDungeons[inst] = copy
             end
-            -- blue or better only (user, 2026-11-12): greens from kills are mostly random world drops,
+            -- blue or better only: greens from kills are mostly random world drops,
             -- like potions, cloth and junk; the creature tooltip still shows everything
             local items = {}
             for id, n in pairs(b.items) do
@@ -716,7 +741,7 @@ local function Matches(id, r, words)
         if f.quality >= OR_BETTER then
             if r[QUALITY] < f.quality - OR_BETTER then return false end
         elseif r[QUALITY] ~= f.quality then
-            return false                                         -- exact rarity (user, 2026-11-27)
+            return false                                         -- exact rarity
         end
     end
     if f.myLevel and EffReq(r) > (UnitLevel("player") or 80) then return false end
@@ -823,7 +848,28 @@ local function Refresh()
         for w in text:gmatch("%S+") do words[#words + 1] = w end
     end
     wipe(results)
-    if tab.key == "sets" and not filters.set then
+    if tab.key == "prof" and filters.view == "enchants" then
+        -- enchant rows are stored as negative indexes into enchantList
+        local have, known = MySkill(LootCodexDB.prof), Known()
+        for i, en in ipairs(enchantList) do
+            local ok = not (filters.canLearn and (not have or en.learn > have))
+                and not (filters.hideKnown and known.names[en.name:lower()])
+            for _, w in ipairs(ok and words or {}) do
+                if not en.lname:find(w, 1, true) and not false then
+                    ok = false; break
+                end
+            end
+            if ok then results[#results + 1] = -i end
+        end
+        local by = filters.sort
+        table.sort(results, function(a, b)
+            local x, y = enchantList[-a], enchantList[-b]
+            if by == "name" then return x.name < y.name end
+            local lx, ly = x.learn > 0 and x.learn or x.yellow, y.learn > 0 and y.learn or y.yellow
+            if lx ~= ly then return lx < ly end
+            return x.name < y.name
+        end)
+    elseif tab.key == "sets" and not filters.set then
         -- set rows are stored as negative indexes into setList
         for i, st in ipairs(setList) do
             if SetMatches(st, words) then results[#results + 1] = -i end
@@ -970,6 +1016,7 @@ local function ViewOptions()
     local p = LootCodexDB.prof
     local opts = {}
     if next(crafted[p] or {}) then opts[#opts + 1] = { "crafted", "Crafted items" } end
+    if p == "Enchanting" and #enchantList > 0 then opts[#opts + 1] = { "enchants", "Enchants" } end
     if next(recipes[p] or {}) then opts[#opts + 1] = { "recipes", "Recipes" } end
     if next(materials[p] or {}) then
         opts[#opts + 1] = { "materials", GATHERED[p] and not next(crafted[p]) and "Gathered" or "Materials" }
@@ -1124,7 +1171,9 @@ local function Details(id, r)
             right = (learnText and (learnText .. "  ") or "|cff888888trainer|r  ")
                 .. "|cffffff00" .. (c[5] or "?") .. "|r  |cff808080" .. (c[6] or "?") .. "|r"
         elseif view == "recipes" then
-            info = "Teaches " .. (r[NAME]:match(":%s*(.+)$") or r[NAME])
+            local en = enchantOf[id]
+            info = en and ("|cff20ff20" .. en.effect .. "|r  " .. en.rtext)
+                or ("Teaches " .. (r[NAME]:match(":%s*(.+)$") or r[NAME]))
             right = (profSet[id] or 0) > 0 and SkillText(profSet[id], "Skill ") or ""
         else
             local n = profSet[id] or 0
@@ -1207,13 +1256,57 @@ local function SetTooltip(row, st)
     GameTooltip:Show()
 end
 
+local function EnchantRow(row, en)
+    row.id, row.set, row.ench = nil, nil, en
+    local _, _, icon = GetSpellInfo(en.spell)
+    row.icon:SetTexture(icon or "Interface\\Icons\\Trade_Engraving")
+    row.name:SetText(en.name)
+    local known = Known().names[en.name:lower()]
+    row.name:SetTextColor(known and 0.5 or 1, known and 0.5 or 1, known and 0.5 or 1)
+    row.info:SetText("|cff20ff20" .. en.effect .. "|r  " .. en.rtext)
+    local have = MySkill("Enchanting")
+    local learn = en.learn > 0 and (have and SkillText(en.learn) or ("|cffff8040" .. en.learn .. "|r"))
+    row.right:SetText((learn and (learn .. "  ") or "") .. "|cffffff00" .. en.yellow .. "|r  |cff808080"
+        .. en.grey .. "|r")
+    if en.recipe > 0 then row.badge:SetText("|cffaaaaaaformula|r") else row.badge:SetText("|cffaaaaaatrainer|r") end
+    row.badge:Show()
+end
+
+local function EnchantTooltip(row, en)
+    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(en.name, 1, 1, 1)
+    GameTooltip:AddLine(en.effect, 0, 1, 0, true)
+    if en.learn > 0 then GameTooltip:AddLine("Requires Enchanting (" .. en.learn .. ")", 1, 1, 1) end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Reagents:", 1, 0.82, 0)
+    for rid, n in en.reagents:gmatch("(%d+):(%d+)") do
+        rid = tonumber(rid)
+        local have = GetItemCount(rid, true)
+        GameTooltip:AddDoubleLine("  " .. n .. "x " .. ItemName(rid), have > 0 and ("have " .. have) or "",
+            1, 1, 1, have >= tonumber(n) and 0.25 or 0.6, have >= tonumber(n) and 1 or 0.6, have >= tonumber(n) and 0.25 or 0.6)
+    end
+    GameTooltip:AddLine(" ")
+    if en.recipe > 0 then
+        GameTooltip:AddLine("Learned from " .. ItemName(en.recipe), 0.6, 0.8, 1, true)
+        GameTooltip:AddLine("Right-click: where to get the formula", 0.6, 0.6, 0.6)
+    else
+        GameTooltip:AddLine("Learned from an Enchanting trainer", 0.6, 0.8, 1)
+    end
+    GameTooltip:AddLine("Shift-click: link", 0.6, 0.6, 0.6)
+    GameTooltip:Show()
+end
+
 UpdateList = function()
     local offset = FauxScrollFrame_GetOffset(scroll)
     for i = 1, ROWS do
         local row = rows[i]
         local id = results[offset + i]
-        row.set = nil
-        if id and id < 0 then
+        row.set, row.ench = nil, nil
+        if id and id < 0 and tab.key == "prof" then
+            EnchantRow(row, enchantList[-id])
+            if (offset + i) % 2 == 0 then row.stripe:Show() else row.stripe:Hide() end
+            row:Show()
+        elseif id and id < 0 then
             SetRow(row, setList[-id])
             if (offset + i) % 2 == 0 then row.stripe:Show() else row.stripe:Hide() end
             row:Show()
@@ -1226,6 +1319,7 @@ UpdateList = function()
             row.name:SetText(r[NAME])
             row.name:SetTextColor(c.r, c.g, c.b)
             row.info:SetText(info)
+            row.ench = nil
             row.right:SetText(right)
             if HasFlag(r, F_REBORN) then
                 row.badge:SetText("|cffff9933Reborn|r"); row.badge:Show()
@@ -1245,6 +1339,7 @@ UpdateList = function()
     local what, noun = tab.label, #results == 1 and "item" or "items"
     if tab.key == "prof" then
         what = LootCodexDB.prof .. " - " .. (PickerText({ key = "view" }) or "")
+        if filters.view == "enchants" then noun = #results == 1 and "enchant" or "enchants" end
     elseif tab.key == "dung" then
         what = (filters.dungeon or "All dungeons") .. (filters.boss and (" - " .. filters.boss) or "")
     elseif tab.key == "sets" then
@@ -1262,7 +1357,7 @@ UpdateList = function()
     elseif tab.key == "prof" and filters.canLearn and (filters.view or "crafted") ~= "materials"
         and not MySkill(LootCodexDB.prof) then
         helpText:SetText("This character doesn't have " .. LootCodexDB.prof .. ": untick \"Only what I can learn\" to see it all")
-    elseif tab.key == "prof" and (filters.view or "crafted") == "crafted" then
+    elseif tab.key == "prof" and ((filters.view or "crafted") == "crafted" or filters.view == "enchants") then
         local have = MySkill(LootCodexDB.prof)
         helpText:SetText(have
             and ("Learn at: |cff40ff40now|r / |cffff4040later|r (you: " .. have .. ")   |cffffff00yellow|r  |cff808080grey|r   |cff888888trainer|r: visit one")
@@ -1310,10 +1405,26 @@ local function MakeRow(parent, i)
     row.badge:SetText("|cff33ccffEpoch|r")
 
     row:SetScript("OnEnter", function(self)
-        if self.set then SetTooltip(self, self.set) elseif self.id then ShowItemTooltip(self, self.id) end
+        if self.ench then EnchantTooltip(self, self.ench)
+        elseif self.set then SetTooltip(self, self.set) elseif self.id then ShowItemTooltip(self, self.id) end
     end)
     row:SetScript("OnLeave", function() GameTooltip:Hide() end)
     row:SetScript("OnClick", function(self, button)
+        if self.ench then
+            local en = self.ench
+            if IsModifiedClick("CHATLINK") then
+                local link = GetSpellLink and GetSpellLink(en.spell)
+                if link then ChatEdit_InsertLink(link) end
+            elseif en.recipe > 0 and D[en.recipe] then
+                if button == "RightButton" and LC.ShowFarm then LC.ShowFarm(en.recipe)
+                else
+                    ShowUIPanel(ItemRefTooltip)
+                    if not ItemRefTooltip:IsShown() then ItemRefTooltip:SetOwner(UIParent, "ANCHOR_PRESERVE") end
+                    ItemRefTooltip:SetHyperlink("item:" .. en.recipe)
+                end
+            end
+            return
+        end
         if self.set then
             filters.set = self.set.id
             LC.SyncControls(); Refresh(); LC.Layout()
@@ -1973,6 +2084,7 @@ SlashCmdList.LOOTCODEX = function(msg)
         Print("/codex share  sharing with guild/group on/off   /codex minimap  minimap button on/off")
         Print("/codex forget  drop everything others shared   /codex ignore <name>  drop and block one player")
         Print("/codex resync  ask your guild again for everything it has found")
+        Print("/codex gm  GM / test account on/off: it hears the guild but never sends anything")
         Print("/codex farm <item link or name>  where to farm an item, best place first")
         Print("/codex boss  add your target to its dungeon's boss list, or take it off again")
         Print("/codex wishcheck  does your target drop anything on your wishlist?   /codex mobalerts  those alerts on/off")
@@ -2051,7 +2163,18 @@ SlashCmdList.LOOTCODEX = function(msg)
     end
     if msg == "share" then
         LootCodexDB.share = not LootCodexDB.share
-        Print("sharing with guild and group members " .. (LootCodexDB.share and "on." or "off."))
+        Print("sharing with guild and group members " .. (LootCodexDB.share and "on." or "off.")
+            .. (LC.IsGMAccount and LC.IsGMAccount() and "  (this is a GM / test account: it never sends anything)" or ""))
+        return
+    end
+    if msg == "gm" then
+        if LC.IsGMChar and LC.IsGMChar(UnitName("player")) then
+            LootCodexDB.gmAccount = true
+            Print("this is a GM / test character: the account never sends anything.")
+            return
+        end
+        LootCodexDB.gmAccount = not LootCodexDB.gmAccount
+        Print("GM / test account " .. (LootCodexDB.gmAccount and "on: this account never sends anything." or "off."))
         return
     end
     local farm = raw:match("^[Ff][Aa][Rr][Mm]%s+(.+)$")

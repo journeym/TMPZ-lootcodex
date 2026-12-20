@@ -169,7 +169,7 @@ end
 local function Store(id, rec, from)
     Save(id, rec)
     LC.AddLearnedItem(id, rec)
-    if not from and LC.ShareLive then LC.ShareLive("N^" .. id) end
+    if not from and LC.ShareLive and not (LC.RetractedItem and LC.RetractedItem(id)) then LC.ShareLive("N^" .. id) end
     if type(from) == "string" and LC.NoteShared then LC.NoteShared({ text = "New item: " .. rec[1] }, from) end
 end
 
@@ -189,6 +189,7 @@ local fetching                 -- { added, learned } while shared item IDs are b
 
 function LC.LearnFromNetwork(id, from)
     if not Enabled() or LC.Item(id) or queue[id] then return end
+    if LC.RetractedItem and (LC.RetractedItem(id) or LC.IsGMChar(from)) then return end   -- Retract.lua
     if not fetching then
         fetching = { added = 0, learned = 0 }
         LC.ShareActivity("fetching new items found by " .. (type(from) == "string" and from or "your guild")

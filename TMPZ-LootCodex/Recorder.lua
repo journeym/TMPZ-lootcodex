@@ -45,6 +45,57 @@ end
 
 local function Zone() return GetRealZoneText() or "" end
 
+------------------------------------------------------------------------
+-- Skinning, herb gathering and mining a corpse open a loot window on it just like looting it does,
+-- and so do herb/ore nodes, chests, disenchanting or pickpocketing while a corpse is still targeted:
+-- before 2.0 all of that was recorded as the mob's drops (Thick Leather "dropped" by yetis). A loot
+-- window that follows one of these casts by the player isn't a kill.
+------------------------------------------------------------------------
+local GATHER_SPELLS = { 8613, 2366, 2575, 3365, 13262, 31252, 51005, 921 }  -- Skinning, Herb Gathering, Mining,
+local gatherNames                                                           -- Opening, Disenchant, Prospecting,
+local function GatherNames()                                                -- Milling, Pick Pocket
+    if not gatherNames then
+        gatherNames = {}
+        for _, id in ipairs(GATHER_SPELLS) do
+            local name = GetSpellInfo and GetSpellInfo(id)
+            if name then gatherNames[name] = true end
+        end
+    end
+    return gatherNames
+end
+local gatherAt                  -- GetTime() of the player's last gathering cast, until its loot opens
+local GATHER_WINDOW = 10        -- seconds from sending the cast to the loot window (long casts at low skill)
+
+-- Records from before 2.0 (and from older clients) can't say how the window was opened. One whose
+-- items are ALL gathering materials (leather, hides, scales, herbs, ore, stone, and gems with ore) is
+-- taken to be gathering; these materials also drop from mobs often enough that a record holding one
+-- of them is kept (Epoch's loot tables, 2026-12-10: removes ~1,600 of 37,800 kills, ~60 of them real).
+local ALSO_DROPS = { [765] = true, [785] = true, [2447] = true, [2449] = true, [2450] = true, [2452] = true, [2453] = true, [2771] = true, [2772] = true, [2835] = true, [2836] = true, [2838] = true, [3356] = true, [3357] = true, [3358] = true, [3818] = true, [3857] = true, [4461] = true, [5082] = true, [5784] = true, [5785] = true, [6987] = true, [7912] = true, [8150] = true, [8153] = true, [8167] = true, [8169] = true, [11370] = true, [12809] = true, [18562] = true, [19726] = true, [19767] = true, [19768] = true, [22202] = true, [64918] = true, [64937] = true, [90104] = true }
+local GATHER_SUBCLASS = { Leather = true, Herb = true, ["Metal & Stone"] = true }
+
+local function GatherKind(id)
+    local data = LootCodexData
+    local r = data and data.items and data.items[id]
+    if not r or not data.enum then return nil end
+    local class, sub = data.enum.class[r[5]], data.enum.subclass[r[6]]
+    if class == "Trade Goods" and GATHER_SUBCLASS[sub] then return sub end
+    if class == "Gem" then return "Gem" end
+end
+
+-- nil when the item data isn't loaded yet (then nothing is judged)
+local function GatherOnly(r)
+    if r.t ~= "K" or not (LootCodexData and LootCodexData.items) then return nil end
+    local any, gem, ore = false, false, false
+    for id in (r.items or ""):gmatch("%d+") do
+        id = tonumber(id)
+        local kind = GatherKind(id)
+        if not kind or ALSO_DROPS[id] then return false end
+        any = true
+        if kind == "Gem" then gem = true elseif kind == "Metal & Stone" then ore = true end
+    end
+    return any and (not gem or ore)
+end
+
 local CLS_RANK = { n = 1, e = 2, r = 3, s = 4, w = 5 }
 
 -- the dungeon or raid you are in (its map name), nil outside instances
@@ -77,17 +128,20 @@ local function Index(r)
     if r.t == "K" or r.t == "E" then
         local m = mobs[r.npc]
         if not m then
-            m = { name = r.name, zone = r.zone, kills = 0, items = {} }
+            m = { name = r.name, zone = r.zone, kills = 0, items = {}, myKills = 0, myItems = {} }
             mobs[r.npc] = m
             counts.mobs = counts.mobs + 1
         end
-        m.kills = m.kills + (r.t == "E" and (tonumber(r.n) or 1) or 1)
+        local n = r.t == "E" and (tonumber(r.n) or 1) or 1
+        m.kills = m.kills + n
+        if not r.src then m.myKills = m.myKills + n end       -- this account's own, for the kill counts shown
         m.inst = m.inst or r.inst
         if r.cls and (CLS_RANK[r.cls] or 0) > (CLS_RANK[m.cls] or 0) then m.cls = r.cls end
         if r.src then m.shared = true end
         for id in (r.items or ""):gmatch("%d+") do
             id = tonumber(id)
             m.items[id] = (m.items[id] or 0) + 1
+            if not r.src then m.myItems[id] = (m.myItems[id] or 0) + 1 end
             itemMobs[id] = itemMobs[id] or {}
             itemMobs[id][r.npc] = true
         end
@@ -218,6 +272,8 @@ function LC.AddRecord(key, r, src, live)
     end
     if log.rec[key] or shared[key] then return false end
     if src and log.ignore[src] then return false end
+    if src and LC.Retracted and LC.Retracted(key, src) then return false end   -- GM / test data (Retract.lua)
+    if src and GatherOnly(r) then return false end      -- an older client's skinning/gathering "drop"
     local guid, kt = CorpseOf(key, { rt = time() })
     if guid and SameCorpse(guid, kt) then return false end
     r.rt, r.src = time(), src
@@ -352,6 +408,11 @@ end
 local function OnLoot()
     local key, npc, name, cls, guid
     local now = time()
+    if gatherAt then
+        local recent = GetTime() - gatherAt <= GATHER_WINDOW
+        gatherAt = nil
+        if recent then return end                     -- skinning, a node, a chest...: not a kill
+    end
     if IsFishingLoot() then
         fishCounter = fishCounter + 1
         npc, name = "fishing:" .. Zone(), "Fishing"
@@ -565,6 +626,34 @@ LC.NpcId = NpcId
 
 -- what this account (and anyone sharing) has looted from one creature: {name, zone, kills, items={id=count}}
 function LC.LearnedMob(npc) return mobs[npc] end
+
+-- drops the skinning/gathering loot older versions recorded as kills (see GatherOnly). Runs once the
+-- item data has loaded (LootCodex.lua's EnsureData), every session: shared records from older clients
+-- keep arriving until everyone has updated.
+function LC.PurgeGatherRecords()
+    if not log or not (LootCodexData and LootCodexData.items) then return 0 end
+    local n = 0
+    for key, r in pairs(log.rec) do
+        if GatherOnly(r) then log.rec[key] = nil; n = n + 1 end
+    end
+    if n > 0 then
+        Reindex()
+        if LC.Activity then LC.Activity(string.format("left out %d skinning/gathering loots that were recorded as drops.", n)) end
+    end
+    return n
+end
+LC.GatherOnly = GatherOnly
+
+-- the kill count tooltips SHOW for a creature (drop chances always use everyone's kills):
+-- this account's own, or with "Count shared kills" ticked, everyone's. Returns kills, times item dropped.
+function LC.ShownKills(m, item)
+    if not m then return 0, 0 end
+    if LootCodexDB and LootCodexDB.sharedKills then return m.kills or 0, item and m.items[item] or 0 end
+    return m.myKills or 0, item and m.myItems and m.myItems[item] or 0
+end
+function LC.ShownKillsLabel()
+    return LootCodexDB and LootCodexDB.sharedKills and "Kills (yours + shared)" or "Your kills"
+end
 function LC.LearnedMobs() return mobs end
 
 function LC.LearnedHas(id, kind)
@@ -688,7 +777,8 @@ end
 
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("ADDON_LOADED")
-ev:SetScript("OnEvent", function(self, event, arg)
+ev:SetScript("OnEvent", function(self, event, ...)
+    local arg = ...      -- (a parameter named "arg" next to "..." is hidden by Lua 5.1's implicit arg table)
     if event == "ADDON_LOADED" then
         if arg ~= "TMPZ-LootCodex" then return end
         LootCodexLog = LootCodexLog or { version = 2 }
@@ -698,6 +788,7 @@ ev:SetScript("OnEvent", function(self, event, arg)
         log.rec = log.rec or {}
         log.ignore = log.ignore or {}
         shared = LootCodexShared and LootCodexShared.rec or {}
+        if LC.ApplyRetract then LC.ApplyRetract(log) end       -- drop what a GM account shared by mistake
         for key, r in pairs(log.rec) do
             if r.zone and IGNORED_ZONES[r.zone] then log.rec[key] = nil end
         end
@@ -710,11 +801,21 @@ ev:SetScript("OnEvent", function(self, event, arg)
         self:RegisterEvent("PLAYER_LOGOUT")          -- also fires on /reload
         self:RegisterEvent("UPDATE_MOUSEOVER_UNIT")  -- remember corpses (see NoteCorpseUnit)
         self:RegisterEvent("PLAYER_TARGET_CHANGED")
+        self:RegisterEvent("UNIT_SPELLCAST_SENT")      -- gathering casts (see GATHER_SPELLS)
+        self:RegisterEvent("UNIT_SPELLCAST_FAILED")
+        self:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED")
         if LC.SyncStart then LC.SyncStart(log) end
         return
     end
     if event == "UPDATE_MOUSEOVER_UNIT" then NoteCorpseUnit("mouseover") return end
     if event == "PLAYER_TARGET_CHANGED" then NoteCorpseUnit("target") return end
+    if event == "UNIT_SPELLCAST_SENT" or event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED" then
+        local unit, spell = ...
+        if unit == "player" and spell and GatherNames()[spell] then
+            gatherAt = event == "UNIT_SPELLCAST_SENT" and GetTime() or nil
+        end
+        return
+    end
     if event == "PLAYER_LOGOUT" then
         FlushEmpty()     -- saved now, shared at the next login's catch-up
         return

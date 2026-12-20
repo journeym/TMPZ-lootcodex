@@ -48,13 +48,87 @@ local function Name(db, id)
     return names and names[id]
 end
 
--- the zone most of a unit's or object's spawns are in
+------------------------------------------------------------------------
+-- Project Epoch is vanilla only: no Outland, Northrend, Blood Elf or Draenei zones, and none of their
+-- dungeons. pfQuest-wotlk merges in its TBC data (~45,000 Outland / Quel'Thalas / Azuremyst spawns),
+-- so every mob, vendor and object there is left out of tooltips, farm spots and the map. pfQuest
+-- numbers dungeon floors N*10000 + zone. Epoch reuses some later zone IDs for its own places
+-- (3820 is Gillijim's Isle, 5014 Baradin Hold, 5016 Tol Barad), so this is a list of what's gone,
+-- not of what's left.
+------------------------------------------------------------------------
+local NOT_ON_SERVER = {
+    -- Outland
+    [3483] = true, [3518] = true, [3519] = true, [3520] = true, [3521] = true, [3522] = true, [3523] = true,
+    [3703] = true, [3679] = true,
+    -- Quel'Thalas and the Draenei isles
+    [3430] = true, [3433] = true, [3487] = true, [4080] = true, [3524] = true, [3525] = true, [3557] = true,
+    -- Northrend and the Death Knight start
+    [3537] = true, [495] = true, [65] = true, [394] = true, [66] = true, [3711] = true, [67] = true, [210] = true,
+    [2817] = true, [4395] = true, [4197] = true, [4742] = true, [4298] = true,
+    -- Burning Crusade dungeons and raids
+    [3562] = true, [3713] = true, [3714] = true, [3836] = true, [3717] = true, [3716] = true, [3715] = true,
+    [3607] = true, [3792] = true, [3790] = true, [3791] = true, [3789] = true, [3848] = true, [3847] = true,
+    [3849] = true, [3845] = true, [3923] = true, [3457] = true, [3606] = true, [2367] = true, [2366] = true,
+    [3959] = true, [3805] = true, [4075] = true, [4131] = true,
+    -- Wrath dungeons and raids
+    [206] = true, [1196] = true, [4265] = true, [4228] = true, [4415] = true, [3477] = true, [4494] = true,
+    [4196] = true, [4416] = true, [4264] = true, [4272] = true, [4100] = true, [4723] = true, [4809] = true,
+    [4813] = true, [4820] = true, [4500] = true, [4493] = true, [4603] = true, [4273] = true, [4722] = true,
+    [4812] = true, [4987] = true,
+    -- later battlegrounds and arenas
+    [4384] = true, [4710] = true, [3698] = true, [3702] = true, [3968] = true, [4378] = true, [4406] = true,
+}
+
+-- the dungeons a mob with no map position (LootCodexSources.unitzone) can be in on Epoch
+local SERVER_INSTANCES = {}
+for _, n in ipairs({ "Ragefire Chasm", "Wailing Caverns", "The Deadmines", "Deadmines", "Shadowfang Keep",
+    "Blackfathom Deeps", "The Stockade", "Stormwind Stockade", "Gnomeregan", "Razorfen Kraul", "Razorfen Downs",
+    "Scarlet Monastery", "Scarlet Monestery", "Uldaman", "Zul'Farrak", "Maraudon", "Sunken Temple",
+    "The Temple of Atal'Hakkar", "Blackrock Depths", "Blackrock Mountain", "Molten Core", "Blackrock Spire",
+    "Lower Blackrock Spire", "Upper Blackrock Spire", "Blackwing Lair", "Dire Maul", "Scholomance", "Stratholme",
+    "Naxxramas", "Onyxia's Lair", "Zul'Gurub", "Ruins of Ahn'Qiraj", "Ahn'Qiraj Temple", "Glittermurk Mines",
+    "Baradin Hold", "World Bosses", "Blasted Fortress" }) do SERVER_INSTANCES[n] = true end
+
+function LC.ZoneOnServer(z)
+    if type(z) ~= "number" then return true end
+    if z >= 10000 then z = z % 10000 end
+    return not NOT_ON_SERVER[z]
+end
+local ZoneOnServer = LC.ZoneOnServer
+
+function LC.InstanceOnServer(name) return name == nil or SERVER_INSTANCES[name] == true end
+
+-- can players on Epoch reach this creature (or object)? Yes when any spawn is in a zone the server has;
+-- for one with no spawns, when its dungeon is one the server has (or nobody knows where it is)
+local function SpawnsOnServer(coords)
+    if not coords or not next(coords) then return nil end
+    for _, c in pairs(coords) do
+        if c[3] and ZoneOnServer(c[3]) then return true end
+    end
+    return false
+end
+
+function LC.UnitOnServer(uid)
+    local u = pfDB and pfDB.units and pfDB.units.data and pfDB.units.data[uid]
+    local ok = SpawnsOnServer(u and u.coords)
+    if ok ~= nil then return ok end
+    local inst = LootCodexSources and LootCodexSources.unitzone and LootCodexSources.unitzone[uid]
+    return inst == nil or SERVER_INSTANCES[inst] == true
+end
+
+function LC.ObjectOnServer(oid)
+    local o = pfDB and pfDB.objects and pfDB.objects.data and pfDB.objects.data[oid]
+    local ok = SpawnsOnServer(o and o.coords)
+    return ok ~= false
+end
+
+-- the zone most of a unit's or object's spawns are in (only zones the server has)
 local function MainZone(coords)
     if not coords then return nil end
     local count, best, bestN = {}, nil, 0
     for _, c in pairs(coords) do
         local z = c[3]
-        if z then
+        if z and ZoneOnServer(z) then
             count[z] = (count[z] or 0) + 1
             if count[z] > bestN then best, bestN = z, count[z] end
         end
@@ -92,7 +166,7 @@ function LC.GetSources(id)
         local item = pfDB.items.data[id]
         local function addUnit(uid, chance, kind)
             local name = Name("units", uid)
-            if not name then return end
+            if not name or not LC.UnitOnServer(uid) then return end
             local u = pfDB.units.data[uid]
             local zone = u and MainZone(u.coords) or (S.unitzone and S.unitzone[uid])
             add((kind or "U") .. uid, { kind = kind or "U", npc = uid, name = name, chance = chance,
@@ -100,7 +174,7 @@ function LC.GetSources(id)
         end
         local function addObject(oid, chance)
             local name = Name("objects", oid)
-            if not name then return end
+            if not name or not LC.ObjectOnServer(oid) then return end
             local o = pfDB.objects and pfDB.objects.data[oid]
             add("O" .. oid, { kind = "O", name = name, chance = chance, zone = o and MainZone(o.coords) })
         end
@@ -121,7 +195,7 @@ function LC.GetSources(id)
                     local c = chance > 0 and chance or nil
                     if r and r.U then
                         local n = 0
-                        for _ in pairs(r.U) do n = n + 1 end
+                        for uid in pairs(r.U) do if LC.UnitOnServer(uid) then n = n + 1 end end
                         if n > WORLD_DROP_UNITS then
                             add("W" .. ref, { kind = "W", name = "World drop", count = n, chance = c })
                         else
@@ -333,16 +407,17 @@ local function KillOddsLines(tip, list)
         best.chance >= 1 and string.format("%.1f%%", best.chance) or string.format("%.2f%%", best.chance),
         best.name, math.max(1, math.floor(1 / p + 0.5)), KillsFor(p, 0.9)), 0.6, 0.8, 1)
     -- your kills of that creature: the learned record has them even when the item never dropped
+    -- (only this account's own unless "Count shared kills" is ticked)
     local m = best.npc and LC.LearnedMob and LC.LearnedMob(best.npc)
-    local kills = m and m.kills or best.kills
-    local got = m and (m.items[tip.lcItem] or 0) or best.looted or 0
+    local kills, got = LC.ShownKills(m, tip.lcItem)
+    local label = LC.ShownKillsLabel()
     if kills and kills > 0 then
         if got > 0 then
-            tip:AddLine(string.format("Your kills: %d, it dropped %d time%s", kills, got, got == 1 and "" or "s"),
+            tip:AddLine(string.format("%s: %d, it dropped %d time%s", label, kills, got, got == 1 and "" or "s"),
                 0.6, 0.6, 0.6)
         else
             local lucky = 100 * (1 - (1 - p) ^ kills)
-            tip:AddLine(string.format("Your kills: %d, no drop yet (%d%% would have it by now)", kills,
+            tip:AddLine(string.format("%s: %d, no drop yet (%d%% would have it by now)", label, kills,
                 math.floor(lucky + 0.5)), lucky >= 75 and 1 or 0.6, lucky >= 75 and 0.5 or 0.6, lucky >= 75 and 0.4 or 0.6)
         end
     end
@@ -355,8 +430,53 @@ LC.KillsFor = KillsFor
 -- remembers where its lines are so LC.ScrollItemTip can rewrite them in place.
 local scrollPos = {}            -- tooltip -> { id, offset }
 
+-- formula item -> its enchant (EnchantData.lua), built on first use
+local enchantOf, enchantBySpell, enchantByName
+local function EnchantIndex()
+    if enchantOf then return end
+    enchantOf, enchantBySpell, enchantByName = {}, {}, {}
+    for _, e in ipairs(LootCodexSources and LootCodexSources.enchant or {}) do
+        if e[5] > 0 then enchantOf[e[5]] = e end
+        enchantBySpell[e[1]] = e
+        enchantByName[e[2]:lower()] = e
+    end
+end
+
+-- an enchant's reagents, one per line, green where you carry enough
+local function EnchantReagentLines(tip, e)
+    tip:AddLine("Reagents:", 1, 0.82, 0)
+    for rid, n in e[6]:gmatch("(%d+):(%d+)") do
+        rid, n = tonumber(rid), tonumber(n)
+        local have = GetItemCount(rid, true) or 0
+        local ok = have >= n
+        tip:AddDoubleLine("  " .. n .. "x " .. ItemName(rid), have > 0 and ("have " .. have) or "",
+            1, 1, 1, ok and 0.25 or 0.6, ok and 1 or 0.6, ok and 0.25 or 0.6)
+    end
+end
+
+-- an enchant's own tooltip (trade skill window, trainer, spell links): add its reagents
+local function EnchantSpellTip(tip, e)
+    if not e or tip.lcSpellDone or not LootCodexDB or LootCodexDB.itemTooltip == false then return end
+    tip.lcSpellDone = true
+    tip:AddLine(" ")
+    EnchantReagentLines(tip, e)
+    tip:Show()
+end
+
+local function EnchantLines(tip, id)
+    EnchantIndex()
+    local e = enchantOf[id]
+    if not e then return end
+    tip:AddLine(" ")
+    tip:AddLine("Enchant: " .. e[3], 0, 1, 0, true)
+    local parts = {}
+    for rid, n in e[6]:gmatch("(%d+):(%d+)") do parts[#parts + 1] = n .. "x " .. ItemName(tonumber(rid)) end
+    tip:AddLine("Reagents: " .. table.concat(parts, ", "), 1, 1, 1, true)
+end
+
 function LC.AddSourceLines(tip, id, full)
     tip.lcScroll = nil
+    EnchantLines(tip, id)
     local list = LC.GetSources(id)
     if not list or #list == 0 then return end
     full = full or LC.MoreKeyDown()
@@ -387,7 +507,7 @@ function LC.AddSourceLines(tip, id, full)
         local left, right = Describe(s)
         tip:AddDoubleLine(left, right, 1, 1, 1, 1, 0.82, 0)
         -- reagents get their own line, except while scrolling, where every entry must be one line
-        if full and not scrolling and s.kind == "C" then
+        if (full or s.name == "Enchanting") and not scrolling and s.kind == "C" then
             local r = Reagents(s)
             if r then tip:AddLine(r, 0.6, 0.6, 0.6) end
         end
@@ -450,8 +570,23 @@ local function Hook(tip)
         if LootCodexDB.tooltip then LC.AddSourceLines(self, id, self == ItemRefTooltip) end
         self:Show()
     end)
+    tip:HookScript("OnTooltipSetSpell", function(self)
+        local _, _, sid = self:GetSpell()
+        EnchantIndex()
+        EnchantSpellTip(self, sid and enchantBySpell[sid])
+    end)
+    -- the trade skill window's recipe icon (an enchant has no item, so this is the only way in)
+    if tip.SetTradeSkillItem then
+        hooksecurefunc(tip, "SetTradeSkillItem", function(self, index, reagent)
+            if reagent or not GetTradeSkillInfo then return end
+            local name = GetTradeSkillInfo(index)
+            EnchantIndex()
+            EnchantSpellTip(self, name and enchantByName[name:lower()])
+        end)
+    end
     tip:HookScript("OnTooltipCleared", function(self)
         self.lootCodexDone = nil
+        self.lcSpellDone = nil
         self.lcScroll = nil
     end)
 end
